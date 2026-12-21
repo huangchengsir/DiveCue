@@ -1,0 +1,20 @@
+{
+  "name": "divecue",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "verify": "node test/verify.mjs --offline",
+    "mcp": "node relay/mcp.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "version": "0.3.1",
+  "description": "Run Skydive tasks on Windows via HTTP, WebSocket or MCP."
+}

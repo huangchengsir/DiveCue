@@ -1,0 +1,133 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' file:; img-src 'self' data: file:; connect-src 'none'">
+<title>DiveCue · 执行记录</title>
+<style>
+*{box-sizing:border-box}body{--bg:#f5f7fc;--paper:#fff;--text:#192238;--muted:#637089;--border:#dfe4ef;--strong:#4354cc;--wash:#e4e9ff;--hover:#eff2fa;--mono:"Cascadia Mono",Consolas,monospace;--red:#b64526;margin:0;background:var(--bg);color:var(--text);font:14px/1.6 "Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif}
+body.night{--bg:#13172a;--paper:#1c2338;--text:#f0f2ff;--muted:#abb6ce;--border:#363f58;--strong:#b5bfff;--wash:#313963;--hover:#262f4c;--red:#ff9775;color-scheme:dark}
+button,input,select,a{color:inherit;font:inherit}button,a{appearance:none;border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;text-decoration:none;border-radius:7px;padding:7px 10px;white-space:nowrap}button:hover,a:hover{background:var(--hover)}:focus-visible{outline:2px solid var(--strong);outline-offset:2px}h1,h2,h3,p{margin:0}button:disabled{opacity:.5;pointer-events:none}svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}small,.muted{color:var(--muted)}small{font-size:12px}.row,.between,header,.brand,nav{display:flex;gap:12px;align-items:center}.between,header{justify-content:space-between}.mono{font-family:var(--mono);font-size:12px;letter-spacing:.01em}
+header{background:var(--paper);border-bottom:1px solid var(--border);height:68px;padding:0 max(26px,calc((100vw - 1280px)/2));gap:25px}
+.brand{font-size:23px;letter-spacing:-1px;font-weight:700;gap:8px}.brand svg{width:33px;height:33px;fill:var(--strong);stroke:none}.brand small{font-size:13px;letter-spacing:0;font-weight:400;margin-left:2px;align-self:center}
+nav{flex:1;height:100%;margin-left:26px;gap:23px}nav button{border-radius:0;height:100%;border-bottom:2px solid transparent;font-weight:500;font-size:14px;color:var(--muted);padding:2px 4px 0}nav button:hover{background:transparent;color:var(--strong)}nav button.chosen{border-color:var(--strong);color:var(--strong);font-weight:600}.offline{font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:7px}.offline:before{content:"";display:block;width:7px;height:7px;border-radius:50%;background:#9da8bf}.sq{padding:7px;color:var(--muted)}.vr{height:19px;width:1px;background:var(--border)}
+main{max-width:1344px;margin:auto;padding:30px 32px 20px}.heading{margin-bottom:22px;display:flex;justify-content:space-between;align-items:center;gap:12px}.heading h1{font-size:26px;line-height:1.35;letter-spacing:-.7px}.heading p{font-size:13px;color:var(--muted);margin-top:4px}.btn{border:1px solid var(--border);background:var(--paper);padding:8px 14px;font-size:13px;font-weight:500;box-shadow:0 1px 1px #143f2210}.btn svg{width:16px;height:16px}.primary{background:#4354cc;color:white;border:1px solid #3544ab}.primary:hover{background:#3543aa}.primary svg{width:16px;height:16px}
+.board{display:grid;grid-template-columns:325px 1fr;min-height:650px;border:1px solid var(--border);border-radius:14px;background:var(--paper);overflow:hidden;box-shadow:0 3px 8px #0a261906}
+aside{background:color-mix(in srgb,var(--paper) 55%,var(--bg));border-right:1px solid var(--border);display:flex;flex-direction:column;min-width:0}
+.filters{padding:18px 17px 12px}.search{display:flex;align-items:center;background:var(--paper);border:1px solid var(--border);border-radius:8px;padding:8px 11px;gap:7px;color:var(--muted)}.search:focus-within{border-color:var(--strong)}.search input{min-width:0;flex:1;background:none;outline:none;border:0;padding:0;font-size:13px;color:var(--text)}kbd{border:1px solid var(--border);border-radius:4px;font:11px var(--mono);padding:2px 5px}.filters .row{gap:5px;margin-top:12px}.filters button{font-size:12px;color:var(--muted);padding:5px 10px}.filters .on{color:var(--text);font-weight:600;background:var(--hover);box-shadow:inset 0 0 0 1px var(--border)}
+#list{max-height:590px;overflow:auto;padding:0 9px}.date{margin:11px 10px 7px;display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-weight:500}.item{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:11px;text-align:left;width:100%;padding:14px 11px;margin-bottom:3px;border:1px solid transparent;border-radius:9px}.item .typ{background:var(--paper);border:1px solid var(--border);width:36px;height:36px;display:grid;place-items:center;border-radius:8px;color:var(--muted)}.item .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;font-size:14px;display:block}.item small{display:block;margin-top:3px;font-size:11px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis}.item .dur{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:11px;font-family:var(--mono)}.dur svg{width:15px;height:15px}.item.selected{background:var(--wash);border-color:color-mix(in srgb,var(--strong) 20%,transparent);color:var(--strong)}.selected .typ{background:var(--strong);color:var(--paper);border:0}.selected .dur,.selected small{color:var(--strong)}.asidefoot{padding:17px 20px;border-top:1px solid var(--border);margin-top:auto;color:var(--muted);font-size:12px}.asidefoot svg{width:15px;height:15px}
+#detail{min-width:0;padding:22px 26px 20px}.title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.title h2{font-size:20px;letter-spacing:-.4px;overflow-wrap:anywhere}.meta{font-size:12px;color:var(--muted);margin:4px 0 0;display:flex;gap:9px;align-items:center;flex-wrap:wrap}.meta i{display:inline-block;width:3px;height:3px;border-radius:50%;background:var(--muted);opacity:.6}.badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:500;background:var(--wash);color:var(--strong);padding:3px 7px;border-radius:5px}.badge svg{width:13px;height:13px}.warn{color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}
+.player{background:#151e32;border:1px solid #151e32;position:relative;border-radius:10px;overflow:hidden;margin-top:19px;color:#eef2ff}.screen{height:clamp(315px,43vh,480px);position:relative;display:flex;justify-content:center;align-items:center;background:#151e32;overflow:hidden}.screen video{height:100%;width:100%;object-fit:contain;display:block}.screen:fullscreen{height:100%}.stamp{position:absolute;top:13px;left:13px;display:flex;align-items:center;gap:7px;color:#c6cce2;font:11px var(--mono);background:#151e32d9;padding:5px 8px;border-radius:4px;pointer-events:none}.stamp:before{content:"";width:6px;height:6px;border-radius:50%;background:#ed866a}.control{display:flex;align-items:center;gap:9px;padding:8px 13px;min-height:50px}.control button{padding:6px;color:#fff;font-size:12px}.control button:hover{background:#ffffff21}.control .mono{color:#dce2f1;font-size:11px}.control input{accent-color:#9ce5ff;flex:1;min-width:40px;height:4px;cursor:pointer}.control svg{width:17px;height:17px}.controlsPlay{border-radius:50%;background:#fff;color:#212d44!important}.controlsPlay:hover{background:#e7eaff!important}.subhead{font-size:14px;font-weight:600;gap:8px}.subhead svg{width:16px;color:var(--muted)}.below{padding-top:18px;display:grid;grid-template-columns:1fr 1px 1fr;gap:22px}.below .sep{background:var(--border)}.below p{font-size:13px;line-height:1.8;margin-top:6px;color:var(--muted);overflow-wrap:anywhere}.empty{display:grid;place-items:center;min-height:300px;color:var(--muted);padding:24px;text-align:center}.empty svg{width:30px;height:30px;margin:0 auto 8px}.pad{max-width:840px;margin:auto;background:var(--paper);border:1px solid var(--border);padding:27px;border-radius:13px}.pad h2{font-size:18px;margin:8px 0}.pad p,dialog p{color:var(--muted);margin:9px 0 17px;line-height:1.9}.pad pre{background:var(--bg);padding:18px;overflow-wrap:anywhere;white-space:pre-wrap;border-radius:8px;font:13px/1.8 var(--mono)}.tabs{display:flex;gap:12px;margin:0 0 22px;flex-wrap:wrap}.tabs .on{color:var(--strong);background:var(--wash);font-weight:600}.log{padding:13px 0;border-bottom:1px solid var(--border)}.log:last-child{border:0}.log .mono{color:var(--muted)}
+dialog{background:var(--paper);color:var(--text);width:min(470px,92%);border-radius:14px;border:1px solid var(--border);padding:24px;box-shadow:0 24px 70px #0a161633}dialog::backdrop{background:#11191464}dialog h2{font-size:19px}footer{font-size:12px;color:var(--muted);padding-top:15px}footer button{padding:3px}
+@media(max-width:1060px){.board{grid-template-columns:290px 1fr}main{padding:24px 20px}.item{grid-template-columns:29px minmax(0,1fr) auto;gap:9px;padding:13px 9px}.item .typ{width:29px;height:32px}.filters{padding:16px 12px 10px}.filters button{padding:5px 9px}#detail{padding:18px}.stamp{top:6px;left:6px}.brand small{display:none}nav{margin-left:8px;gap:17px}}
+@media(max-width:820px){.board{display:block}aside{border:0;border-bottom:1px solid var(--border)}#list{max-height:210px}.asidefoot{display:none}.brand{font-size:0;gap:0}header{padding:0 15px;gap:10px}.offline,.vr{display:none}nav{gap:12px}.heading{align-items:flex-start}.heading h1{font-size:22px}.heading p{font-size:12px}.stamp{display:none}.item{padding:8px 10px}.screen{height:auto;aspect-ratio:16/10}.filters{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.filters .row{margin:0}.search{flex:1;min-width:145px}}
+@media(max-width:560px){.heading{flex-wrap:wrap;gap:10px}.btn{font-size:12px;padding:7px 9px}main{padding:18px 11px}header{gap:6px;height:57px}nav{gap:7px;margin:0}nav button{font-size:12px;padding:0 3px}.brand svg{width:28px}#detail{padding:15px 12px}.title h2{font-size:17px}.meta{font-size:11px}.below{display:block}.below>div{margin-bottom:14px}.control{gap:4px;padding:7px}.control .mono{font-size:10px}.control input{width:40px}.headbtn{font-size:0;gap:0}footer{flex-wrap:wrap}.pad{padding:15px}.filters .row{margin-top:2px}#list{max-height:159px}header .row{gap:1px}.screen{aspect-ratio:960/660}}
+.probe{padding:22px}.outline{background:var(--bg);padding:12px;border:1px solid var(--border);border-radius:7px}.probe input,.probe textarea,.probe select{border:1px solid var(--border);background:var(--bg);border-radius:7px;color:inherit;padding:9px;font:13px/1.6 var(--mono);min-width:0;width:100%}.probe textarea{resize:vertical;min-height:112px}.probe .row select{width:92px}.probe label{font-size:13px;color:var(--muted);display:block;margin:14px 0 6px}.probegrid{display:grid;grid-template-columns:1fr 1fr;gap:28px}.probe pre{margin:0;min-height:130px}.probegrid>div{min-width:0}.probe .muted{font-size:12px}.probe .btn{min-height:40px}.probe h3{font-size:15px}.probe .result{color:var(--strong);font-size:14px;background:var(--wash);padding:12px;border-radius:7px;min-height:46px}.probe .between{flex-wrap:wrap}
+@media(max-width:760px){.probegrid{grid-template-columns:1fr}.probe .row{flex-wrap:wrap}.probe .row input{flex:1;min-width:140px}}
+.report{margin:22px 0 4px;padding:22px 24px;border:1px solid var(--border);background:var(--bg);border-radius:10px}.report h3{display:flex;align-items:center;gap:8px;font-size:16px}.report p{margin:8px 0 18px;color:var(--muted);line-height:1.8;overflow-wrap:anywhere}.report .log{gap:16px}.report .log span:last-child{text-align:right;overflow-wrap:anywhere}.report .log svg{width:15px;height:15px}.report .log:last-child{padding-bottom:0}.notice{color:var(--red)}.report .row{gap:7px}.empty svg{display:block}
+@media(max-width:560px){.report{padding:14px}.report .log{font-size:12px}}
+</style><body>
+<header><div class="brand"><svg viewBox="0 0 32 32"><path d="M2 16 10 4H29L21 16H15L19 10H13L9 16ZM30 16 22 28H3L11 16H17L13 22H19L23 16Z"/></svg>DiveCue<small>for Skydive</small></div><nav><button class="chosen" data-do="records">执行记录</button><button data-do="tools">接口工具</button><button data-do="api">接入中心</button></nav><div class="row"><span class="offline" id="mode"></span><i class="vr"></i><button data-do="theme" class="sq" title="切换深浅色" aria-label="切换深浅色"></button></div></header>
+<main><div class="heading"><div><h1>执行记录</h1><p id="intro"></p></div><div class="row" id="head"></div></div>
+<div id="content"></div><footer class="between"><span id="foot"></span><button data-do="privacy">关于本地存储 ↗</button></footer></main>
+<dialog></dialog><script>
+const {rows,demo}=/*DATA*/null;
+const $=s=>document.querySelector(s),el=$('#content'),dlg=$('dialog');
+const paths={moon:'M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14Z',search:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5',video:'M2 5h13v14H2zM15 10l7-4v12l-7-4Z',save:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',play:'M6 4v16l14-8z',pause:'M8 5v14m8-14v14',check:'M4 12l5 5L20 6',text:'M4 5h16v3M4 8V5m8 0v14m-4 0h8',api:'m7 6-6 6 6 6m10-12 6 6-6 6M14 3l-4 18',doc:'M5 2h10l4 4v16H5zM9 11h6m-6 4h4',lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v2',full:'M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6',copy:'M8 8h13v13H8zM4 16H3V3h13v1',x:'M5 5l14 14M19 5 5 19',refresh:'M4 11a8.5 8.5 0 1 1 2 7M4 4v7h7',back:'M4 4v16M20 4 6 12l14 8Z',menu:'M4 6h16M4 12h16M4 18h16'};
+function icon(k){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'}
+function btn(k,label,p='',c='btn'){return '<button class="'+c+'" data-do="'+k+'">'+(p?icon(p):'')+label+'</button>'}
+function esc(v){return String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+const names={ask:'文字任务',fill:'填写数字',add:'加法计算',brief:'工作简报',write:'单词翻译'},states={verified:'已核验',unverified:'未核验',queued:'已排队',running:'执行中',cancelled:'已取消',interrupted:'服务中断',tool:'调用接口'};
+const fmt=(n)=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false}),day=n=>new Date(n).toLocaleDateString('zh-CN',{month:'long',day:'numeric',year:'numeric'});
+const seconds=t=>String(Math.floor((t||0)/60)).padStart(2,'0')+':'+String(Math.floor((t||0)%60)).padStart(2,'0');
+let current=0,filter=0,query='',mode='records',protocol=0;
+$('#mode').textContent=demo?'离线预览':'本机存档';
+$('[data-do=theme]').innerHTML=icon('moon');
+$('#foot').textContent=demo?'样片使用模拟输入。历史任务来自本机测试，未补录。':'本地快照 · 仅录制任务面板 · 文件保留在这台电脑';
+function releaseVideo(){const v=$('video');if(!v)return;v.onloadedmetadata=v.ontimeupdate=v.onplay=v.onpause=v.onerror=null;v.pause();v.removeAttribute('src');v.load()}
+function view(key){
+releaseVideo();
+mode=key;document.querySelectorAll('nav button').forEach(n=>n.classList.toggle('chosen',n.dataset.do===key));
+$('h1').textContent={records:'执行记录',api:'接入中心',tools:'接口工具'}[key];
+$('#intro').textContent=key==='records'?'按任务查看执行过程、耗时与本地录像。':key==='api'?'三个入口共用同一条任务队列。':'先调试接口，再把通过验证的查询交给任务使用。';
+$('#head').innerHTML=key==='records'?btn('refresh','刷新','refresh')+btn('privacy','录像说明','video','btn primary'):'';
+if(key==='api')return api();if(key==='tools')return tools();
+el.innerHTML='<div class="board"><aside><div class="filters"><label class="search">'+icon('search')+'<input id="search" placeholder="搜索任务、工具或编号" aria-label="搜索任务"><kbd>/</kbd></label><div class="row">'+['全部','有录像','需处理'].map((v,i)=>btn('f'+i,v,'',filter===i?'on':'')).join('')+'</div></div><div id="list"></div><div class="asidefoot row">'+icon('lock')+'仅保存在本机 · '+rows.length+' 条记录</div></aside><article id="detail"></article></div>';
+$('#search').value=query;$('#search').oninput=e=>{query=e.target.value;list()};list()}
+const title=r=>r.title||(r.stepCount?'组合查询 · '+r.stepCount+' 步':r.tool?'查询 '+r.tool:names[r.action])+' · '+r.id;
+const needsAttention=r=>r.events?.some(e=>e.step?.state==='failed')||['interrupted','unverified','cancelled'].includes(r.state)||['failed','missing'].includes(r.recording)||['changed','failed'].includes(r.toolState);
+const outcomes={ok:'查询成功',failed:'查询失败',changed:'配置已变更'};
+const eventTitle=e=>e.step?e.step.name+' / '+e.step.tool+' · '+(e.step.state==='skipped'?'已跳过':outcomes[e.step.state])+' · '+e.step.elapsedMs+' ms'+(e.step.error?' · '+e.step.error:''):e.state==='tool'&&e.outcome?outcomes[e.outcome]:states[e.state];
+function summary(r){
+const reason={tray_exit:'中转正在退出。',invalid_argument:'前序结果无法作为下一个查询的参数。',no_data:'没有查询到可用字段。',tool_changed:'查询配置已更改或删除。请重新核对接口后再提交。',tool_failed:'接口未返回可用字段。请先在调试器核对状态码和返回路径。',history_write_failed:'执行记录写入失败，请检查存储空间和目录权限。',draft_present:'Skydive 输入框有草稿，请先保存。',timeout:'等待回执超时。请先核对官方客户端的执行结果。',composer_not_open:'请先打开 Skydive 文字面板。',relay_closed:'中转已关闭。',worker_exit:'工作进程已退出。'}[r.reason];
+const sent=r.submitted===false?'未向 Skydive 发送。':r.submitted===true?'已发给 Skydive，请勿重复提交。':'是否已发送尚不明确，请先核对。';
+if(r.answer)return r.answer;
+if(r.state==='verified')return '窗口回执已核验。记录索引不保存问题和回答正文。';
+if(r.state==='queued'||r.state==='running')return '当前是本地快照。刷新后查看最新进度。';
+return (r.state==='cancelled'?'任务已取消，未派发。':sent)+(reason||(r.reason?'状态标记 '+r.reason:''));
+}
+function report(r){
+const failed=['failed','missing'].includes(r.recording);
+const sent=r.submitted===false||r.state==='cancelled'?'未发送':r.submitted||r.state==='verified'?'已发送':r.state==='queued'?'等待派发':'尚未确认';
+const clip=r.recording==='expired'?'已按保留策略清理':r.recording==='failed'?'保存失败':r.recording==='missing'?'文件缺失':r.recording==='off'?'录制已关闭':sent==='未发送'?'未开始录制':'没有可用录像';
+const line=(label,value,alert=false)=>'<div class="log between"><span class="muted">'+label+'</span><span class="'+(alert?'notice':'')+'">'+esc(value)+'</span></div>';
+const heading=failed?'录像不可用':r.state==='cancelled'?'任务未派发':r.state==='verified'?'执行已完成':'执行状态';
+const info=failed?(r.recording==='missing'?'未找到本地文件，请检查录像目录。':'录像未保存，请检查磁盘空间和视频编码器。')+(r.state==='verified'?'任务本身已核验，无需重新执行。':''):r.answer?'这条任务没有录像，可在下方查看已有回执。':summary(r);
+return '<section class="report"><h3>'+icon(needsAttention(r)?'clock':'check')+heading+'</h3><p>'+esc(info)+'</p>'+line('派发给 Skydive',sent)+
+(r.tool?line('接口工具',r.tool+' · '+(outcomes[r.toolState]||'未确认调用')+(r.toolError?' · '+r.toolError:'')+(r.toolMs!=null?' · '+r.toolMs+' ms':''),r.toolState==='failed'||r.toolState==='changed'):'')+
+line('执行状态',states[r.state])+line('面板录像',clip,failed)+'</section>'}
+function list(){
+let prev='',html='',shown=[];
+rows.forEach((r,i)=>{
+if(filter===1&&!r.video||filter===2&&!needsAttention(r)||!(title(r)+' '+r.channel+' '+r.id+' '+(r.tool||'')).toLowerCase().includes(query.trim().toLowerCase()))return;
+shown.push(i);
+if(day(r.created)!==prev){prev=day(r.created);html+='<div class="date">'+prev+'</div>'}
+html+='<button class="item" data-do="row'+i+'"><span class="typ">'+icon(r.video?'play':r.icon||'doc')+'</span><span style="min-width:0"><span class="name">'+esc(title(r))+'</span><small>'+fmt(r.created)+' · '+esc(r.channel)+'</small></span><span class="dur">'+(needsAttention(r)?'<span class="badge warn">'+(r.state==='verified'?'录像异常':esc(states[r.state]))+'</span>':(r.video?icon('video'):'')+(r.elapsedMs?(r.elapsedMs/1000).toFixed(1)+'s':esc(states[r.state])))+'</span></button>'});
+$('#list').innerHTML=html||'<div class="empty">没有匹配的任务</div>';
+if(!shown.includes(current))current=shown[0];detail()}
+function detail(){
+releaseVideo();
+document.querySelectorAll('.item').forEach(n=>n.classList.toggle('selected',n.dataset.do==='row'+current));
+const r=rows[current],d=$('#detail');
+if(!r){d.innerHTML='<div class="empty"><div>'+icon('clock')+'暂无执行记录</div></div>';return}
+const video=/^(?:[0-9a-f]{32}|sample)\.mp4$/.test(r.video)?r.video:null;
+d.innerHTML='<div class="between"><div><div class="title"><h2>'+esc(title(r))+'</h2><span class="badge '+(r.state!=='verified'?'warn':'')+'">'+icon(r.state==='verified'?'check':'clock')+esc(states[r.state])+'</span></div><div class="meta">'+esc(r.id)+'<i></i>'+esc(r.channel)+'<i></i>'+fmt(r.created)+(r.elapsedMs?'<i></i>'+(r.elapsedMs/1000).toFixed(2)+' 秒':'')+'</div></div>'+(video?'<a class="btn headbtn" title="保存 MP4" download href="'+video+'">'+icon('save')+'保存 MP4</a>':'')+'</div>'+
+(video?'<div class="player"><div class="screen"><video playsinline preload="auto" src="'+video+'"></video><span class="stamp">'+(demo?'SAMPLE':'PANEL')+' / MP4</span></div><div class="control"><button data-do="play" class="controlsPlay" aria-label="播放或暂停">'+icon('play')+'</button><span class="mono" id="time">00:00</span><input type="range" min="0" step=".05" max="1" value="0" id="seek" aria-label="播放进度"><span class="mono" id="end">00:00</span><button data-do="speed" id="speed">1×</button><button data-do="full" title="全屏">'+icon('full')+'</button></div></div>':
+report(r))+
+'<div class="below"><div><div class="row subhead">'+icon('doc')+(r.answer?'返回结果':video?'执行摘要':'本地记录')+'</div><p>'+esc(video||r.answer?summary(r):'索引仅保留任务编号、时间和状态。已保存的记录可在服务退出后查看。')+'</p></div><div class="sep"></div><div><div class="between"><div class="row subhead">'+icon('clock')+'执行时间线</div>'+btn('events','查看详情 →','','muted')+'</div><p>'+r.events.map(e=>esc(eventTitle(e))).join('　→　')+'</p></div></div>';
+if(!video)return;
+let v=$('video'),s=$('#seek');v.onloadedmetadata=()=>{s.max=v.duration;$('#end').textContent=seconds(v.duration);if(demo)v.currentTime=v.duration*.84};
+v.onerror=()=>{$('.player').innerHTML='<p style="padding:30px">无法读取录像，请检查本机文件。</p>'};
+v.ontimeupdate=()=>{s.value=v.currentTime;$('#time').textContent=seconds(v.currentTime)};
+v.onplay=v.onpause=()=>{$('.controlsPlay').innerHTML=icon(v.paused?'play':'pause')};
+s.oninput=()=>v.currentTime=Number(s.value);v.onclick=()=>act('play')}
+function popup(title,html){dlg.innerHTML='<div class="between"><h2>'+title+'</h2>'+btn('close','','x','sq')+'</div>'+html;dlg.showModal()}
+function api(){const code=['POST /tasks\n\n{"id":"daily-01","action":"ask","prompt":"整理工作记录"}','{"type":"task.submit","task":{"id":"daily-01","action":"ask","prompt":"整理工作记录"}}','{\n  "mcpServers":{"relay":{\n    "command":"node",\n    "args":["C:\\\\Apps\\\\DiveCue\\\\mcp.mjs"]\n  }}\n}'][protocol];
+el.innerHTML='<section class="pad"><div class="tabs">'+['HTTP','WebSocket','MCP'].map((l,i)=>btn('api'+i,l,'',i===protocol?'on':'')).join('')+'</div><h2>'+['提交任务','发送消息','配置 AI 客户端'][protocol]+'</h2><p>'+['向本机服务发起请求，使用本次会话的 Bearer 密钥。','连接本机 /ws，握手携带本次会话密钥，按编号订阅任务进度。','使用本机 stdio 适配器。请替换示例路径，支持 relay_submit、relay_get、relay_health。'][protocol]+'</p><pre>'+esc(code)+'</pre>'+btn('copy','复制示例','copy')+'</section>'}
+function tools(){
+el.innerHTML='<section class="pad probe" style="max-width:100%"><div class="between"><h2>订单物流查询</h2><small>离线示例 · 实际调试请打开 RelayTools.exe</small></div><p>以下使用固定样例，不会发出网络请求。请勿在预览中输入真实密钥。</p><div class="row"><select aria-label="方法"><option>GET</option></select><input aria-label="示例 URL" readonly value="https://example.com/orders/{value}">'+btn('probe','测试样例','play','btn primary')+'</div><div class="probegrid"><div><label>请求头</label><textarea readonly>Accept: application/json</textarea><label>工具名称</label><input readonly value="orders"><label>参数 {value}</label><input readonly value="A1024"><label>任务说明</label><textarea readonly>请查询订单 A1024 的物流状态，帮我写一句给客户的回复。</textarea></div><div><label class="between">响应　<span id="status"></span></label><pre id="raw">等待测试</pre><label>只向 Skydive 提供以下字段</label><select id="pick"><option>data.status</option><option>data.order</option></select><p class="result" id="chosen">尚未提取</p><div class="between">'+btn('save','模拟保存工具','check')+btn('replay','查看查询回放','play','btn primary')+'</div><p class="muted">在真实调试器中，保存后可直接点「交给 Skydive」。本机服务需由你先启动。</p></div></div></section>';
+$('[data-do=save]').disabled=true;$('[data-do=replay]').disabled=true;
+$('#pick').onchange=()=>{if($('#status').textContent)previewQuery()}}
+function previewQuery(){
+ const data={order:'A1024',status:'已发货，预计周五送达'};
+ $('#raw').textContent=JSON.stringify({data},null,2);
+ $('#status').textContent='200 OK · 示例';$('#chosen').textContent=data[$('#pick').value.split('.')[1]];
+ $('[data-do=save]').disabled=false;$('[data-do=replay]').disabled=true}
+function act(a){
+if(a==='probe')return previewQuery();
+if(a==='save'){
+  if(demo&&$('#pick').value==='data.status'){$('[data-do=replay]').disabled=false;return popup('示例工具已就绪','<p>点击「查看查询回放」观看模拟订单样片。未写入真实配置。</p>')}
+  return popup('预览字段','<p>选中字段的值为 '+esc($('#chosen').textContent)+'。当前预览没有对应的执行录像。</p>')}
+if(a==='replay'){query='';current=0;filter=0;view('records');let player=$('video');player.onloadedmetadata=()=>{$('#seek').max=player.duration;$('#end').textContent=seconds(player.duration)};player.currentTime=0;return player.play()}
+let v=$('video');
+if(a==='close')return dlg.close();if(a==='theme')return document.body.classList.toggle('night');
+if(a==='privacy')return popup('录像与存储','<p>每条任务记录编号、来源、状态和时间。默认录像仅覆盖 Relay 面板，包含问题和回答，不录桌面与音频。</p><p>从托盘取消勾选「录制任务面板」后，下一条任务起只留记录。录制文件为普通 MP4，按最近 200 条记录保留。</p><p>当前页面是本地快照，无法更改真实录制权限。</p>');
+if(a==='events')return popup('执行时间线',rows[current].events.map(e=>'<div class="between log">'+esc(eventTitle(e))+'<span class="mono">'+fmt(e.at)+'</span></div>').join(''));
+if(a==='refresh')return location.reload();if(a==='play')return v.paused?v.play():v.pause();
+if(a==='full'){v.controls=true;v.onfullscreenchange=()=>{v.controls=!!document.fullscreenElement};return v.requestFullscreen()}if(a==='speed'){v.playbackRate=v.playbackRate===2?.5:v.playbackRate+.5;$('#speed').textContent=v.playbackRate+'×';return}
+if(a==='copy')return navigator.clipboard.writeText($('pre').innerText).then(()=>popup('已复制','<p>示例已复制到剪贴板。</p>')).catch(()=>popup('请手动复制','<p>'+esc($('pre').innerText)+'</p>'));
+if(a.startsWith('row')){current=Number(a.slice(3));return detail()}
+if(/^f\d$/.test(a)){filter=+a[1];return view('records')}
+if(/^api\d$/.test(a)){protocol=+a[3];return api()}
+view(a)}
+document.onclick=e=>{const b=e.target.closest('[data-do]');if(b)act(b.dataset.do)};
+document.onkeydown=e=>{if(dlg.open||['INPUT','TEXTAREA','BUTTON'].includes(e.target.tagName))return;if(e.key==='/'&&$('#search')){e.preventDefault();$('#search').focus()}if(e.code==='Space'&&$('video')){e.preventDefault();act('play')}};
+view('records');
+</script></body></html>

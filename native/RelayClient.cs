@@ -1,0 +1,211 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Net;
+using System.Web.Script.Serialization;
+using System.Collections.Generic;
+using System.Windows.Forms;
+
+internal static class RelayClient {
+    static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
+    static string url,key,control;
+    static void Connect(){
+        var file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SkydiveRelay","session-"+Process.GetCurrentProcess().SessionId+".bin");
+        var data=ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser);
+        var parts=Encoding.UTF8.GetString(data).Split('\n');
+        if((parts.Length!=2&&parts.Length!=3) || !Regex.IsMatch(parts[0],@"\Ahttp://127\.0\.0\.1:\d{1,5}\z") ||
+            !Regex.IsMatch(parts[1],@"\A[a-f0-9]{64}\z"))throw new InvalidDataException();
+        url=parts[0];key=parts[1];
+        control=parts.Length==3?parts[2]:null;
+    }
+    internal static string Request(string path,string body=null){
+        Connect();
+        return Http(path,body,"ui");
+    }
+    internal static string ErrorCode(Exception error){
+        var web=error as WebException;
+        if(web==null)return error is FileNotFoundException || error is DirectoryNotFoundException?"offline":"client_error";
+        var response=web.Response as HttpWebResponse;
+        if(response==null)return web.Status==WebExceptionStatus.Timeout?"timeout":"offline";
+        using(response){
+            string code="http_"+(int)response.StatusCode;
+            try{
+                using(var reader=new StreamReader(response.GetResponseStream())){
+                    var data=Json.Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+                    object detail;
+                    if(data.TryGetValue("error",out detail) && Regex.IsMatch(detail as string??"",@"\A[a-z_]{1,48}\z"))code+=" "+detail;
+                }
+            }catch(Exception){}
+            return code;
+        }
+    }
+    static string Http(string path,string body=null,string channel=null){
+        var req=(HttpWebRequest)WebRequest.Create(url+path);
+        req.Proxy=null;req.AllowAutoRedirect=false;req.Timeout=5000;req.ReadWriteTimeout=5000;
+        req.Headers["Authorization"]="Bearer "+key;
+        if(path=="/dashboard"||path=="/control"){
+            if(control==null)throw new InvalidDataException();
+            req.Headers["X-Relay-Control"]=control;
+        }
+        if(channel!=null)req.Headers["X-Relay-Client"]=channel;
+        if(body!=null){
+            req.Method="POST";req.ContentType="application/json";
+            var bytes=Encoding.UTF8.GetBytes(body);
+            req.ContentLength=bytes.Length;
+            using(var stream=req.GetRequestStream())stream.Write(bytes,0,bytes.Length);
+        }
+        using(var response=req.GetResponse())
+        using(var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8))return reader.ReadToEnd();
+    }
+#if TRAY
+#elif LAUNCHER
+    [STAThread]
+    static void Main(string[] args){
+        try{
+            if(new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new Exception("请使用普通用户启动中转。");
+            var dir=AppDomain.CurrentDomain.BaseDirectory;
+            if(args.Length==0){
+                Process.Start(new ProcessStartInfo(Path.Combine(dir,"RelayConsole.exe")){UseShellExecute=false,WorkingDirectory=dir});
+                return;
+            }
+            if(args.Length!=1||args[0]!="--start")return;
+            Mutex current;
+            if(Mutex.TryOpenExisting(@"Local\SkydiveRelay.Tray",out current)){
+                current.Dispose();
+                Connect();Http("/health");
+                return;
+            }
+            var portable=File.Exists(Path.Combine(dir,"tray.mjs"));
+            var node=portable?Path.Combine(dir,"node.exe"):File.ReadAllText(Path.Combine(dir,"node-path.txt")).Trim();
+            var source=portable?dir:File.ReadAllText(Path.Combine(dir,"source-path.txt")).Trim();
+            if(!Path.IsPathRooted(node)||!File.Exists(node)||!File.Exists(Path.Combine(source,"tray.mjs")))
+                throw new Exception("请检查 Node.js 和中转源码路径，或重新构建。");
+            using(var child=Process.Start(new ProcessStartInfo(node,"tray.mjs"){
+                WorkingDirectory=source,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden
+            })){
+                for(int i=0;i<160;i++){
+                    if(child.WaitForExit(900)){
+                        if(child.ExitCode==20)throw new Exception("执行记录正在被另一个中转实例使用。请检查托盘或其他登录会话。");
+                        if(child.ExitCode==21)throw new Exception("无法打开执行记录。请检查本机存档目录、权限和磁盘空间。");
+                        throw new Exception("服务已退出。请检查 Skydive 是否可用，并确认 UAC。");
+                    }
+                    try{
+                        Connect();
+                        var status=Json.Deserialize<Dictionary<string,object>>(Http("/health"));
+                        if((string)status["state"]=="ready")return;
+                    }catch(IOException){}catch(WebException){}
+                }
+                throw new Exception("等待授权超时，请检查托盘状态。");
+            }
+        }catch(Exception e){MessageBox.Show(e.Message,"DiveCue",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    }
+#else
+    static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay");
+    static readonly string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    static string StartupCommand(){return "\""+Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SkydiveRelay.exe")+"\" --start";}
+    static void LocalStatus(Dictionary<string,object> data){
+        var dir=AppDomain.CurrentDomain.BaseDirectory;
+        data["recording"]=!File.Exists(Path.Combine(Root,"recording.off"));
+        data["encoder"]=File.Exists(Path.Combine(dir,"PanelEncoder.exe"));
+        data["remote"]=SystemInformation.TerminalServerSession;
+        data["autostart"]=Object.Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"SkydiveRelay",""),StartupCommand());
+        data["skydive"]=false;
+        foreach(var p in Process.GetProcessesByName("Skydive")){
+            using(p){
+                try{if(p.SessionId==Process.GetCurrentProcess().SessionId)data["skydive"]=true;}
+                catch(InvalidOperationException){}
+            }
+        }
+        if(!data.ContainsKey("rows")){
+            string file=Path.Combine(Root,"history","history.json");
+            if(File.Exists(file)){
+                try{
+                    using(var input=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                    using(var reader=new StreamReader(input,Encoding.UTF8))
+                        data["rows"]=Json.DeserializeObject(reader.ReadToEnd());
+                }catch(Exception){data["archiveUnreadable"]=true;}
+            }
+        }
+    }
+    static int Main(string[] args){
+        Console.OutputEncoding=new UTF8Encoding(false);
+        try{
+            if(args.Length==1 && (args[0]=="autostart-on"||args[0]=="autostart-off")){
+                using(var run=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey)){
+                    if(args[0]=="autostart-on")run.SetValue("SkydiveRelay",StartupCommand());
+                    else if(Object.Equals(run.GetValue("SkydiveRelay"),StartupCommand()))run.DeleteValue("SkydiveRelay",false);
+                }
+                Console.WriteLine("{}");return 0;
+            }
+            if(args.Length==1 && (args[0]=="record-on"||args[0]=="record-off")){
+                Directory.CreateDirectory(Root);
+                var file=Path.Combine(Root,"recording.off");
+                if(args[0]=="record-on")File.Delete(file);else File.WriteAllText(file,"off");
+                Console.WriteLine("{}");return 0;
+            }
+            if(args.Length==1 && args[0]=="history"){
+                string file=Path.Combine(Root,"history","index.html");
+                if(!File.Exists(file))throw new FileNotFoundException();
+                Process.Start(new ProcessStartInfo(file){UseShellExecute=true});
+                Console.WriteLine("{}");return 0;
+            }
+            if(args.Length==1 && args[0]=="dashboard"){
+                var data=new Dictionary<string,object>();
+                try{
+                    Connect();
+                    data=Json.Deserialize<Dictionary<string,object>>(Http(control==null?"/health":"/dashboard"));
+                    if(control==null)data["legacy"]=true;
+                    data["endpoint"]=url;
+                }catch(Exception e){
+                    data["state"]=ErrorCode(e)=="offline"?"offline":"unreachable";
+                }
+                LocalStatus(data);
+                Console.WriteLine(Json.Serialize(data));return 0;
+            }
+            Connect();
+            if(args.Length==1 && args[0]=="control"){
+                Console.InputEncoding=new UTF8Encoding(false,true);
+                var data=new char[512];
+                int count=Console.In.ReadBlock(data,0,data.Length);
+                if(count==0||count==data.Length)return 2;
+                Console.WriteLine(Http("/control",new string(data,0,count)));
+                return 0;
+            }
+            if(args.Length==1 && args[0]=="health"){Console.WriteLine(Http("/health"));return 0;}
+            if(args.Length==1 && (args[0]=="submit-json"||args[0]=="submit-ui")){
+                Console.InputEncoding=new UTF8Encoding(false,true);
+                var buffer=new char[4097];
+                int count=Console.In.ReadBlock(buffer,0,buffer.Length);
+                if(count==0 || count>4096)return 2;
+                Console.WriteLine(Http("/tasks",new string(buffer,0,count),args[0]=="submit-ui"?"ui":"mcp"));
+                return 0;
+            }
+            if(args.Length==2 && args[0]=="get" && Regex.IsMatch(args[1],@"\A[\w-]{1,40}\z")){
+                Console.WriteLine(Http("/tasks/"+args[1]));return 0;
+            }
+            if(args.Length==2 && (args[0]=="ask"||args[0]=="submit")){
+                var id=Guid.NewGuid().ToString("N");
+                var result=Http("/tasks",Json.Serialize(new {id=id,action="ask",prompt=args[1]}));
+                if(args[0]=="submit"){Console.WriteLine(result);return 0;}
+                Console.Error.WriteLine("Task "+id);
+                var timer=Stopwatch.StartNew();
+                while(timer.Elapsed.TotalMinutes<5){
+                    var state=(string)Json.Deserialize<Dictionary<string,object>>(result)["state"];
+                    if(state!="queued"&&state!="running"){Console.WriteLine(result);return state=="verified"?0:1;}
+                    Thread.Sleep(500);
+                    result=Http("/tasks/"+id);
+                }
+                Console.WriteLine(result);return 2;
+            }
+            Console.Error.WriteLine("relay health | ask <prompt> | submit <prompt> | get <id>");return 2;
+        }catch(Exception e){Console.Error.WriteLine("RELAY_ERROR "+ErrorCode(e));return 1;}
+    }
+#endif
+}

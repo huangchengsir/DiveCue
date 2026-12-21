@@ -1,0 +1,1392 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'client.dart';
+
+part 'studio.dart';
+
+const ink = Color(0xff192238),
+    muted = Color(0xff637089),
+    indigo = Color(0xff4354cc),
+    success = Color(0xff11765e),
+    ice = Color(0xfff2f5ff),
+    line = Color(0xffdfe4ef),
+    warm = Color(0xffa65c17),
+    red = Color(0xffb83d45);
+const pages = ['概览', '任务队列', '执行记录', '连接与设置'];
+const pageIcons = [
+  Icons.space_dashboard_outlined,
+  Icons.layers_outlined,
+  Icons.history_rounded,
+  Icons.tune_rounded,
+];
+const labels = {
+  'queued': '等待中',
+  'running': '执行中',
+  'cancelled': '已取消',
+  'unverified': '未核验',
+  'interrupted': '已中断',
+  'verified': '已核验',
+  'tool': '接口查询',
+  'step': '查询步骤',
+};
+const failures = {
+  'history_write_failed': '执行记录写入失败',
+  'timeout': '等待窗口回执超时',
+  'draft_present': 'Skydive 中有未发送的草稿',
+  'tool_changed': '接口配置已更改',
+  'tool_failed': '接口查询失败',
+  'user_cancelled': '已从队列取消',
+  'tray_exit': '中转退出时取消',
+  'composer_not_open': '请打开 Skydive 输入框',
+  'history_busy': '记录目录正被占用',
+};
+const issues = {
+  'ENOSPC': '磁盘空间不足',
+  'EPERM': '记录文件被占用或无权替换',
+  'EACCES': '无法访问记录文件',
+  'EBUSY': '文件被其他程序占用',
+  'ENOENT': '记录目录缺失',
+  'EIO': '磁盘读写错误',
+  'EROFS': '存储位置不可写',
+};
+String timeOf(dynamic at, {bool date = true}) {
+  if (at is! int) return '—';
+  final t = DateTime.fromMillisecondsSinceEpoch(at);
+  String two(int i) => i.toString().padLeft(2, '0');
+  return '${date ? '${two(t.month)}/${two(t.day)}  ' : ''}${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
+String duration(dynamic ms) =>
+    ms is num ? '${(ms / 1000).toStringAsFixed(1)} 秒' : '—';
+TextStyle type(
+  double size, {
+  FontWeight weight = FontWeight.w500,
+  Color color = ink,
+}) => TextStyle(fontSize: size, color: color, fontWeight: weight, height: 1.4);
+Widget gap(double size) => SizedBox(width: size, height: size);
+Widget txt(
+  String s, [
+  double size = 14,
+  Color color = ink,
+  FontWeight weight = FontWeight.w500,
+]) => Text(
+  s,
+  style: type(size, color: color, weight: weight),
+  overflow: TextOverflow.ellipsis,
+);
+void main(List<String> args) => runApp(
+  ConsoleApp(client: RelayClient(), studio: args.contains('--studio')),
+);
+
+class ConsoleApp extends StatelessWidget {
+  const ConsoleApp({super.key, required this.client, this.studio = false});
+  final bool studio;
+  final RelayClient client;
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    debugShowCheckedModeBanner: false,
+    title: 'DiveCue',
+    theme: ThemeData(
+      useMaterial3: true,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: indigo,
+        primary: indigo,
+        surface: Colors.white,
+      ),
+      fontFamily: 'Microsoft YaHei UI',
+      dividerColor: line,
+      tooltipTheme: const TooltipThemeData(
+        waitDuration: Duration(milliseconds: 400),
+      ),
+      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(40),
+          padding: EdgeInsets.zero,
+          alignment: Alignment.center,
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          alignment: Alignment.center,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(0, 42),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          alignment: Alignment.center,
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: indigo,
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          alignment: Alignment.center,
+          minimumSize: const Size(0, 42),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+          ),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xfff3f5fa),
+        hintStyle: type(14, color: const Color(0xff738099)),
+        floatingLabelStyle: const TextStyle(
+          color: muted,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: indigo, width: 1.4),
+        ),
+        border: OutlineInputBorder(
+          borderSide: BorderSide.none,
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    ),
+    home: studio ? Studio(client: client) : Home(client: client),
+  );
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key, required this.client});
+  final RelayClient client;
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  int page = 0;
+  RowData h = {'state': 'loading'};
+  Timer? timer;
+  bool fetching = false, changing = false, onlyIssues = false;
+  String query = '';
+  int generation = 0;
+  String get phase => h['state'] ?? 'offline';
+  bool get old => h['legacy'] == true;
+  bool get waiting => phase == 'paused';
+  bool get online => phase == 'ready' || waiting;
+  bool get available => online && !old && !changing;
+  bool get active => h['active'] != null;
+  String get status => switch (phase) {
+    'ready' => active ? '正在执行' : '服务就绪',
+    'paused' => '派发已暂停',
+    'starting' => '等待授权',
+    'draining' => '正在退出',
+    'loading' => '正在连接',
+    'unreachable' => '连接异常',
+    _ => '中转未启动',
+  };
+  String get detail {
+    if (old) {
+      return h['history'] == 'error'
+          ? '旧版因记录写入失败暂停。请从托盘退出旧版后启动新版。'
+          : '旧版服务仅支持查看状态。请从托盘退出旧版后再启动新版。';
+    }
+    if (phase == 'offline') return '启动时需确认一次 Windows 授权，关闭控制台后中转仍会运行。';
+    if (phase == 'unreachable') return '无法读取本机会话，请检查服务和当前登录用户。';
+    if (phase == 'draining') return '停止接收新任务，正在等待当前操作完成。';
+    if (phase == 'starting') return '请在 Windows 权限提示中确认 RelayCheck.exe。';
+    if (phase == 'loading') return '正在获取本机状态。';
+    if (h['history'] == 'error') {
+      return '${issues[h['historyIssue']] ?? '执行记录写入失败'}。请检查目录和磁盘，再点恢复派发。';
+    }
+    if (h['failure'] != null) {
+      return '${failures[h['failure']] ?? h['failure']}。请核对执行记录后恢复。';
+    }
+    if (waiting) return active ? '当前任务继续执行，队列将等待恢复。' : '新任务暂不接收，等待队列已保留。';
+    if (active) return '当前任务   ${h['active']}';
+    if (h['skydive'] != true) return '未检测到本会话的 Skydive 进程，请先打开官方客户端。';
+    return '正在监听本机请求，等待下一条任务。';
+  }
+
+  List<RowData> get rows => (h['rows'] as List? ?? []).cast<RowData>();
+  List<RowData> get queue => (h['queue'] as List? ?? []).cast<RowData>();
+  bool attention(RowData r) =>
+      ['unverified', 'interrupted', 'cancelled'].contains(r['state']) ||
+      ['missing', 'failed'].contains(r['recording']) ||
+      (r['events'] as List? ?? []).any((e) => e['step']?['state'] == 'failed');
+  @override
+  void initState() {
+    super.initState();
+    refresh();
+    timer = Timer.periodic(const Duration(seconds: 2), (_) => refresh());
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> refresh({bool force = false}) async {
+    if ((fetching || changing) && !force) return;
+    final n = ++generation;
+    fetching = true;
+    RowData data;
+    try {
+      data = await widget.client.invoke('dashboard');
+    } catch (_) {
+      data = {'state': 'unreachable', 'rows': rows};
+    }
+    if (!mounted || generation != n) return;
+    setState(() {
+      h = data;
+      fetching = false;
+    });
+  }
+
+  void toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+      );
+  }
+
+  Future<void> apply(Future<void> Function() operation) async {
+    if (changing || !mounted) return;
+    setState(() => changing = true);
+    try {
+      await operation();
+    } catch (e) {
+      toast(
+        e is Exception && e.toString().startsWith('Exception: ')
+            ? e.toString().substring(11)
+            : '操作失败，请检查中转状态和安装目录',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => changing = false);
+        await refresh(force: true);
+      }
+    }
+  }
+
+  Future<bool> confirm(String title, String message, String ok) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('返回'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(ok),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+  Future<void> control(String action, [RowData? row]) async {
+    if (action == 'quit' &&
+        !await confirm('退出中转？', '当前桌面任务会完成后退出。仍在准备的查询和所有等待任务将取消。', '退出中转')) {
+      return;
+    }
+    if (action == 'cancel' &&
+        !await confirm('取消等待任务？', '将从队列移除 ${row?['id']}。', '确认取消')) {
+      return;
+    }
+    await apply(() async {
+      await widget.client.invoke('control', {
+        'action': action,
+        if (row != null) ...{'id': row['id'], 'recordId': row['recordId']},
+      });
+    });
+  }
+
+  void tools() {
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        transitionDuration: motion(context, 340),
+        reverseTransitionDuration: motion(context, 220),
+        pageBuilder: (_, a, b) => Studio(client: widget.client),
+        transitionsBuilder: (_, a, b, child) => reveal(child, a),
+      ),
+    );
+  }
+
+  void go(int dest) => setState(() {
+    page = dest;
+    query = '';
+    onlyIssues = false;
+  });
+  Future<void> compose() async {
+    String prompt = '';
+    bool record = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          title: const Text('新建文字任务'),
+          content: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
+                  style: type(13, color: muted),
+                ),
+                gap(16),
+                TextField(
+                  autofocus: true,
+                  onChanged: (v) => update(() => prompt = v),
+                  minLines: 3,
+                  maxLines: 5,
+                  maxLength: 500,
+                  decoration: const InputDecoration(hintText: '输入问题或需要处理的文字…'),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: txt(
+                    h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+                  ),
+                  value: record,
+                  onChanged: h['recording'] == true
+                      ? (v) => update(() => record = v!)
+                      : null,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: prompt.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(c, true),
+              child: const Text('确认派发'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final id = widget.client.newId();
+    await apply(() async {
+      try {
+        await widget.client.invoke('submit-ui', {
+          'action': 'ask',
+          'id': id,
+          'prompt': prompt,
+          if (!record) 'record': false,
+        });
+        if (mounted) {
+          go(1);
+          toast('已提交  $id');
+        }
+      } catch (_) {
+        toast('未能确认派发，请先查询原编号 $id');
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 960;
+    final narrow = width < 700;
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xffe9edfb), Color(0xfff7f8fc), Color(0xffedf2fa)],
+          ),
+        ),
+        child: Row(
+          children: [
+            if (!narrow) sidebar(compact),
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: compact ? 18 : 34),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      height: 82,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: txt(pages[page], 24, ink, FontWeight.w700),
+                          ),
+                          IconButton(
+                            onPressed: changing
+                                ? null
+                                : () => refresh(force: true),
+                            icon: const Icon(Icons.refresh_rounded, size: 20),
+                            tooltip: '刷新状态',
+                          ),
+                          gap(8),
+                          if (width >= 570) ...[
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: line),
+                                backgroundColor: Colors.white70,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                minimumSize: const Size(0, 42),
+                              ),
+                              onPressed: tools,
+                              icon: const Icon(
+                                Icons.account_tree_outlined,
+                                size: 17,
+                              ),
+                              label: const Text('接口与编排'),
+                            ),
+                            gap(10),
+                          ] else ...[
+                            IconButton(
+                              onPressed: tools,
+                              tooltip: '接口与编排',
+                              icon: const Icon(
+                                Icons.account_tree_outlined,
+                                size: 19,
+                              ),
+                            ),
+                            gap(8),
+                          ],
+                          FilledButton.icon(
+                            onPressed: available && !waiting ? compose : null,
+                            icon: const Icon(Icons.add, size: 19),
+                            label: const Text('新建任务'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView(
+                        key: ValueKey(page),
+                        padding: const EdgeInsets.only(bottom: 26),
+                        children: [
+                          if (page == 0) ...[
+                            hero(),
+                            gap(18),
+                            stats(),
+                            gap(24),
+                            section(
+                              '最近执行',
+                              TextButton(
+                                onPressed: () => go(2),
+                                child: const Text('全部记录  →'),
+                              ),
+                            ),
+                            history(rows.take(5).toList()),
+                          ],
+                          if (page == 1) ...[
+                            hero(),
+                            gap(20),
+                            section(
+                              '等待队列',
+                              txt(
+                                old ? '旧版仅支持查看数量' : '${queue.length} / 24',
+                                13,
+                                muted,
+                              ),
+                            ),
+                            card(
+                              queue.isEmpty
+                                  ? empty('暂无等待任务', Icons.layers_outlined)
+                                  : Column(
+                                      children: [
+                                        for (final r in queue) queueRow(r),
+                                      ],
+                                    ),
+                            ),
+                          ],
+                          if (page == 2) ...[
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 10,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                SizedBox(
+                                  width: 240,
+                                  child: TextField(
+                                    onChanged: (s) => setState(
+                                      () => query = s.trim().toLowerCase(),
+                                    ),
+                                    decoration: const InputDecoration(
+                                      prefixIcon: Icon(Icons.search),
+                                      hintText: '搜索编号、来源或工具',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                FilterChip(
+                                  selected: onlyIssues,
+                                  onSelected: (b) =>
+                                      setState(() => onlyIssues = b),
+                                  label: const Text('需处理'),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () => apply(() async {
+                                    await widget.client.invoke('history');
+                                  }),
+                                  icon: const Icon(Icons.play_circle_outline),
+                                  label: const Text('录像与时间线'),
+                                ),
+                              ],
+                            ),
+                            gap(16),
+                            history(
+                              rows
+                                  .where(
+                                    (r) =>
+                                        (!onlyIssues || attention(r)) &&
+                                        '${r['id']} ${r['channel']} ${r['tool']}'
+                                            .toLowerCase()
+                                            .contains(query),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                          if (page == 3) ...settings(),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: !narrow
+          ? null
+          : NavigationBar(
+              selectedIndex: page,
+              onDestinationSelected: go,
+              destinations: [
+                for (int i = 0; i < 4; i++)
+                  NavigationDestination(
+                    icon: Icon(pageIcons[i]),
+                    label: pages[i],
+                  ),
+              ],
+            ),
+    );
+  }
+
+  Widget sidebar(bool small) => Container(
+    width: small ? 76 : 214,
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: .52),
+      border: const Border(right: BorderSide(color: Colors.white70)),
+    ),
+    padding: EdgeInsets.symmetric(vertical: 26, horizontal: small ? 10 : 16),
+    child: Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Image.asset('brand.png', width: 37),
+            if (!small) ...[
+              gap(10),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: txt('DiveCue', 18, ink, FontWeight.w700),
+                ),
+              ),
+            ],
+          ],
+        ),
+        gap(42),
+        for (int i = 0; i < 4; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Tooltip(
+              message: small ? pages[i] : '',
+              child: Material(
+                color: i == page ? const Color(0xffe1e6ff) : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => go(i),
+                  child: Container(
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      mainAxisAlignment: small
+                          ? MainAxisAlignment.center
+                          : MainAxisAlignment.start,
+                      children: [
+                        Icon(
+                          pageIcons[i],
+                          size: 21,
+                          color: page == i ? indigo : muted,
+                        ),
+                        if (!small) ...[
+                          gap(13),
+                          txt(
+                            pages[i],
+                            14,
+                            page == i ? indigo : muted,
+                            page == i ? FontWeight.bold : FontWeight.w500,
+                          ),
+                          const Spacer(),
+                          if (i == 1 && (h['queued'] ?? 0) > 0)
+                            txt('${h['queued']}', 13, indigo),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        const Spacer(),
+        if (!small && MediaQuery.sizeOf(context).height >= 520) ...[
+          const Divider(),
+          gap(16),
+          Row(
+            children: [
+              gap(8),
+              Icon(Icons.desktop_windows_outlined, color: muted, size: 20),
+              gap(12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    txt('本机工作区', 13),
+                    txt('Windows   /   v0.3.1', 11, muted),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
+  Widget card(Widget child) => Container(
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: .86),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: Colors.white),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0a23345c),
+          blurRadius: 16,
+          offset: Offset(0, 5),
+        ),
+      ],
+    ),
+    child: Material(type: MaterialType.transparency, child: child),
+  );
+  Widget section(String name, Widget action) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Row(
+      children: [txt(name, 17, ink, FontWeight.bold), const Spacer(), action],
+    ),
+  );
+  Widget hero() {
+    final warning = waiting || old || phase == 'unreachable';
+    final accent = warning ? const Color(0xffffd397) : ice;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: const LinearGradient(
+          begin: Alignment(-1, -.55),
+          end: Alignment(1, .55),
+          colors: [Color(0xff172340), Color(0xff263970), Color(0xff5652b6)],
+          stops: [0, .55, 1],
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: RepaintBoundary(child: _Signal(active: active)),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(25),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 10,
+                      color: warning
+                          ? accent
+                          : online
+                          ? const Color(0xff6be5c2)
+                          : const Color(0xffb7c7f6),
+                    ),
+                    gap(10),
+                    AnimatedSwitcher(
+                      duration: motion(context, 220),
+                      child: KeyedSubtree(
+                        key: ValueKey(status),
+                        child: txt(status, 22, Colors.white, FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+                gap(8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 515),
+                  child: Text(
+                    detail,
+                    style: type(13, color: const Color(0xffe1e6fe)),
+                  ),
+                ),
+                gap(22),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (!old)
+                      FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: accent,
+                          foregroundColor: ink,
+                          disabledBackgroundColor: Colors.white24,
+                        ),
+                        onPressed: phase == 'offline' && !changing
+                            ? () => apply(() => widget.client.launch(false))
+                            : available
+                            ? () => control(waiting ? 'resume' : 'pause')
+                            : null,
+                        icon: Icon(
+                          waiting || phase == 'offline'
+                              ? Icons.play_arrow_rounded
+                              : Icons.pause_rounded,
+                          size: 19,
+                        ),
+                        label: Text(
+                          phase == 'offline'
+                              ? '启动服务'
+                              : waiting
+                              ? '恢复派发'
+                              : '暂停派发',
+                        ),
+                      ),
+                    TextButton.icon(
+                      onPressed: () => go(3),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.monitor_heart_outlined, size: 18),
+                      label: const Text('运行诊断'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget stats() {
+    final metrics = [
+      ('当前执行', active ? '1' : '0', Icons.bolt_rounded),
+      ('等待派发', '${h['queued'] ?? 0}', Icons.layers_outlined),
+      (
+        '已核验',
+        '${rows.where((r) => r['state'] == 'verified').length}',
+        Icons.check_circle_outline,
+      ),
+      ('需处理', '${rows.where(attention).length}', Icons.error_outline),
+    ];
+    return card(
+      LayoutBuilder(
+        builder: (context, c) {
+          final cols = c.maxWidth < 620 ? 2 : 4;
+          return Wrap(
+            children: [
+              for (final (i, m) in metrics.indexed)
+                SizedBox(
+                  width: c.maxWidth / cols,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(18),
+                    onTap: () {
+                      go(i < 2 ? 1 : 2);
+                      if (i == 3) setState(() => onlyIssues = true);
+                    },
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(vertical: 18),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      decoration: BoxDecoration(
+                        border: i % cols == 0
+                            ? null
+                            : const Border(left: BorderSide(color: line)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            m.$3,
+                            color: const [
+                              indigo,
+                              Color(0xff7855c6),
+                              success,
+                              warm,
+                            ][i],
+                            size: 21,
+                          ),
+                          gap(10),
+                          Expanded(child: txt(m.$1, 13, muted)),
+                          txt(m.$2, 23, ink, FontWeight.w600),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget empty(String text, IconData icon) => Padding(
+    padding: const EdgeInsets.all(42),
+    child: Center(
+      child: Column(
+        children: [
+          Icon(icon, color: muted, size: 32),
+          gap(12),
+          txt(text, 14, muted),
+        ],
+      ),
+    ),
+  );
+  Widget queueRow(RowData r) => ListTile(
+    title: txt(r['id']),
+    subtitle: txt(
+      r['stepCount'] != null ? '${r['stepCount']} 步查询' : '文字任务',
+      12,
+      muted,
+    ),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          onPressed: available && r != queue.first
+              ? () => control('first', r)
+              : null,
+          icon: const Icon(Icons.vertical_align_top),
+          tooltip: '移到队首',
+        ),
+        IconButton(
+          onPressed: available ? () => control('cancel', r) : null,
+          icon: const Icon(Icons.close),
+          tooltip: '取消等待',
+        ),
+      ],
+    ),
+  );
+  Widget history(List<RowData> data) => card(
+    data.isEmpty
+        ? empty(
+            h['archiveUnreadable'] == true ? '无法打开本地记录' : '没有符合条件的执行记录',
+            Icons.inbox_outlined,
+          )
+        : ListView.separated(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: data.length,
+            separatorBuilder: (c, i) => const Divider(
+              height: 1,
+              indent: 18,
+              endIndent: 18,
+              color: line,
+            ),
+            itemBuilder: (c, i) {
+              final r = data[i];
+              final color = r['state'] == 'verified'
+                  ? success
+                  : attention(r)
+                  ? warm
+                  : muted;
+              final channel = r['channel'] ?? '本机';
+              final width = MediaQuery.sizeOf(context).width;
+              return InkWell(
+                onTap: () => showReceipt(r),
+                borderRadius: BorderRadius.circular(14),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 18,
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0xffedf0ff),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        padding: const EdgeInsets.all(9),
+                        child: Icon(
+                          r['stepCount'] != null
+                              ? Icons.account_tree_outlined
+                              : Icons.chat_bubble_outline,
+                          size: 18,
+                          color: indigo,
+                        ),
+                      ),
+                      gap(14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            txt(
+                              r['stepCount'] != null
+                                  ? '组合查询  ·  ${r['stepCount']} 步'
+                                  : r['tool'] ?? '文字任务',
+                              14,
+                              ink,
+                              FontWeight.w600,
+                            ),
+                            gap(2),
+                            txt(r['id'] ?? '', 12, muted),
+                          ],
+                        ),
+                      ),
+                      if (width > 600)
+                        SizedBox(width: 95, child: txt(channel, 13, muted)),
+                      if (width > 800)
+                        SizedBox(
+                          width: 132,
+                          child: txt(timeOf(r['created']), 12, muted),
+                        ),
+                      if (width > 1030)
+                        SizedBox(
+                          width: 94,
+                          child: txt(duration(r['elapsedMs']), 13, muted),
+                        ),
+                      if (width > 650) ...[
+                        Icon(
+                          r['video'] != null
+                              ? Icons.play_circle_outline
+                              : Icons.videocam_off_outlined,
+                          size: 18,
+                          color: r['video'] != null
+                              ? indigo
+                              : const Color(0xffbac2d4),
+                        ),
+                        gap(20),
+                      ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 5,
+                          horizontal: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: .09),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: txt(labels[r['state']] ?? '未知', 12, color),
+                      ),
+                      gap(12),
+                      const Icon(Icons.chevron_right, size: 18, color: muted),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+  );
+  Future<void> showReceipt(RowData r) async {
+    String? answer;
+    if (r['state'] == 'verified' &&
+        online &&
+        RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(r['id'])) {
+      try {
+        final receipt = await widget.client.invoke('get ${r['id']}');
+        if (receipt['recordId'] != null && receipt['recordId'] == r['key']) {
+          answer = receipt['text'];
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: txt(r['id'], 18, ink, FontWeight.bold),
+        content: SizedBox(
+          width: 490,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                txt(
+                  '${r['channel']}    /    ${timeOf(r['created'])}    /    ${duration(r['elapsedMs'])}',
+                  13,
+                  muted,
+                ),
+                gap(18),
+                if (answer != null) ...[
+                  SelectableText(answer, style: type(15)),
+                  gap(15),
+                ] else if (r['state'] == 'verified') ...[
+                  txt('历史索引不保存回答正文', 13, muted),
+                  gap(14),
+                ],
+                if (r['reason'] != null && r['reason'] != 'verified')
+                  Text(
+                    failures[r['reason']] ?? r['reason'],
+                    style: type(14, color: warm),
+                  ),
+                if (r['toolError'] != null)
+                  Text(r['toolError'], style: type(13, color: red)),
+                const Divider(height: 30),
+                for (final e in r['events'] ?? [])
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: [
+                        txt(timeOf(e['at'], date: false), 12, muted),
+                        gap(16),
+                        Expanded(
+                          child: Text(
+                            e['step'] == null
+                                ? (labels[e['state']] ?? '事件')
+                                : '${e['step']['name']}   ·   ${e['step']['error'] ?? e['step']['state']}   ·   ${e['step']['elapsedMs']} ms',
+                            style: type(13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (r['recording'] != null)
+                  txt(
+                    {
+                          'expired': '录像已清理',
+                          'failed': '录像保存失败',
+                          'missing': '录像文件缺失',
+                          'off': '本次未录制',
+                        }[r['recording']] ??
+                        '',
+                    13,
+                    muted,
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (answer != null)
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: answer!));
+                toast('回答已复制');
+              },
+              child: const Text('复制回答'),
+            ),
+          if (r['video'] != null)
+            TextButton(
+              onPressed: () => apply(() async {
+                await widget.client.invoke('history');
+              }),
+              child: const Text('打开回放页'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget item(IconData icon, String title, String desc, [Widget? trailing]) =>
+      ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        leading: Icon(icon, color: indigo, size: 21),
+        title: txt(title, 14, ink, FontWeight.w600),
+        subtitle: Text(desc, style: type(13, color: muted)),
+        trailing: trailing,
+      );
+  List<Widget> settings() => [
+    section('运行诊断', txt(status, 13, waiting ? warm : indigo)),
+    card(
+      Column(
+        children: [
+          item(
+            Icons.monitor_heart_outlined,
+            '派发进程',
+            online
+                ? 'PID ${h['workerPid']}   ·   已派发 ${h['round']} 次   ·   UAC 请求 ${h['requests']} 次'
+                : status,
+          ),
+          item(
+            Icons.desktop_windows_outlined,
+            '交互桌面',
+            '${h['remote'] == true ? '远程桌面' : '本地会话'}   ·   ${h['skydive'] == true ? '检测到 Skydive 进程' : '未检测到 Skydive 进程'}。进程状态不能确认图形捕获可用。',
+          ),
+          item(
+            Icons.folder_outlined,
+            '执行记录',
+            h['history'] == 'error'
+                ? '写入失败  ${h['historyIssue'] ?? ''}  ·  $detail'
+                : h['history'] == 'ready'
+                ? '存档可写，保留最近 200 条任务'
+                : '服务未连接，仅读取本地存档',
+            waiting && available
+                ? TextButton(
+                    onPressed: () => control('resume'),
+                    child: const Text('恢复派发'),
+                  )
+                : null,
+          ),
+          if (old) item(Icons.update_rounded, '旧版服务', detail),
+        ],
+      ),
+    ),
+    gap(22),
+    section('本机连接', txt('仅回环地址', 12, muted)),
+    card(
+      Column(
+        children: [
+          for (final proto in ['HTTP', 'WebSocket']) ...[
+            Builder(
+              builder: (_) {
+                final endpoint = h['endpoint'] as String?;
+                final url = endpoint == null
+                    ? '尚未连接'
+                    : proto == 'HTTP'
+                    ? endpoint
+                    : '${endpoint.replaceFirst('http:', 'ws:')}/ws';
+                return item(
+                  Icons.link,
+                  proto,
+                  url,
+                  IconButton(
+                    tooltip: '复制地址',
+                    onPressed: endpoint == null
+                        ? null
+                        : () async {
+                            await Clipboard.setData(ClipboardData(text: url));
+                            toast('地址已复制');
+                          },
+                    icon: const Icon(Icons.copy_outlined, size: 18),
+                  ),
+                );
+              },
+            ),
+          ],
+          item(
+            Icons.hub_outlined,
+            'MCP · stdio',
+            '访问密钥可从托盘复制，MCP 使用本机用户会话。',
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(
+                  ClipboardData(text: widget.client.mcpConfig),
+                );
+                toast('MCP 配置已复制');
+              },
+              child: const Text('复制配置'),
+            ),
+          ),
+        ],
+      ),
+    ),
+    gap(22),
+    section('偏好设置', const SizedBox.shrink()),
+    card(
+      Column(
+        children: [
+          item(
+            Icons.videocam_outlined,
+            '录制任务面板',
+            '仅录制中转面板，包含可见正文。保留 30 天，最多 1 GiB。${h['encoder'] == true ? '' : ' 未检测到编码器。'}',
+            Switch(
+              value: h['recording'] == true,
+              onChanged: changing || old
+                  ? null
+                  : (v) => apply(() async {
+                      await widget.client.invoke(
+                        v ? 'record-on' : 'record-off',
+                      );
+                    }),
+            ),
+          ),
+          item(
+            Icons.power_settings_new,
+            '登录 Windows 后启动',
+            '仅当前用户生效。每次启动服务仍需手动确认 UAC。',
+            Switch(
+              value: h['autostart'] == true,
+              onChanged: changing
+                  ? null
+                  : (v) => apply(() async {
+                      await widget.client.invoke(
+                        v ? 'autostart-on' : 'autostart-off',
+                      );
+                    }),
+            ),
+          ),
+          item(
+            Icons.account_tree_outlined,
+            '接口调试与编排',
+            '调试 API，配置 GET 查询和执行步骤。',
+            TextButton(onPressed: tools, child: const Text('打开工具')),
+          ),
+          item(
+            Icons.stop_circle_outlined,
+            '退出中转服务',
+            '关闭控制台窗口不会结束中转。',
+            TextButton(
+              onPressed: available ? () => control('quit') : null,
+              child: const Text('退出中转'),
+            ),
+          ),
+        ],
+      ),
+    ),
+  ];
+}
+
+class _Signal extends StatefulWidget {
+  const _Signal({required this.active});
+  final bool active;
+  @override
+  State<_Signal> createState() => _SignalState();
+}
+
+class _SignalState extends State<_Signal> with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(vsync: this);
+  bool? running;
+  void sync() {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final next = widget.active && !reduced;
+    if (reduced) {
+      controller.value = 1;
+      running = false;
+      return;
+    }
+    if (running == next) return;
+    running = next;
+    if (next) {
+      controller.repeat(period: const Duration(seconds: 5));
+    } else {
+      controller.animateTo(
+        1,
+        duration: const Duration(milliseconds: 1050),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(_Signal old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(painter: Contours(controller));
+}
+
+class Contours extends CustomPainter {
+  final Animation<double> time;
+  Contours(this.time) : super(repaint: time);
+  @override
+  void paint(Canvas canvas, Size s) {
+    final origin = Offset(s.width * .89, s.height * .82);
+    canvas.drawRect(
+      Offset.zero & s,
+      Paint()
+        ..shader = ui.Gradient.radial(origin, s.width * .39, const [
+          Color(0x734b97ff),
+          Color(0x006381fb),
+        ]),
+    );
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    for (int i = 0; i < 29; i++) {
+      final f = i / 28;
+      final bend =
+          .115 * (math.sin(math.pi * 2 * time.value + f * 3) - math.sin(f * 3));
+      final tone = Color.lerp(
+        const Color(0xff8ae5ff),
+        const Color(0xffd6b5ff),
+        f,
+      )!;
+      p.shader = ui.Gradient.linear(
+        Offset(s.width * .45, 0),
+        Offset(s.width, 0),
+        [
+          tone.withValues(alpha: 0),
+          tone.withValues(alpha: .72),
+          tone.withValues(alpha: .36),
+        ],
+        [0, .68, 1],
+      );
+      final wave = Path()..moveTo(s.width * .42, s.height * (.56 + f * .77));
+      wave.cubicTo(
+        s.width * .67,
+        s.height * (1.32 - f * .37),
+        s.width * .67,
+        s.height * (-.52 + f * .66 + bend),
+        s.width * .83,
+        s.height * (.36 + math.cos(f * 3.14) * .18 + bend * .6),
+      );
+      wave.cubicTo(
+        s.width * .94,
+        s.height * (1.05 - f * .48 - bend),
+        s.width * .97,
+        s.height * (.32 - f * .15),
+        s.width * 1.04,
+        s.height * (-.1 + f * .96),
+      );
+      canvas.drawPath(wave, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(Contours old) => old.time != time;
+}

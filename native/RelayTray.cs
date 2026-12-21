@@ -1,0 +1,157 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace SkydiveBridge {
+internal sealed class RelayTray : IDisposable {
+    readonly Action<string> emit;
+    readonly NotifyIcon icon;
+    readonly ContextMenuStrip menu=new ContextMenuStrip();
+    readonly ToolStripMenuItem state=new ToolStripMenuItem("正在等待授权");
+    readonly ToolStripMenuItem toggle=new ToolStripMenuItem("暂停派发");
+    readonly string file;
+    bool paused,ready,draining,polling,disposed;
+    string lastError;
+    readonly Timer timer=new Timer{Interval=1300};
+    readonly Dictionary<string,Icon> images=new Dictionary<string,Icon>();
+    readonly ToolStripMenuItem counts=new ToolStripMenuItem("读取队列…"){Enabled=false};
+    static readonly string Dir=AppDomain.CurrentDomain.BaseDirectory;
+    void Launch(string exe){
+        try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Dir,exe)){WorkingDirectory=Dir,UseShellExecute=false});}
+        catch(Exception){icon.ShowBalloonTip(4000,"启动失败","请检查发行包中文件是否齐全。",ToolTipIcon.Warning);}
+    }
+    async void Refresh(){
+        if(disposed||polling)return;
+        polling=true;
+        try{
+            var json=await Task.Run(()=>RelayClient.Request("/health"));
+            if(disposed)return;
+            var h=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
+            string phase=Convert.ToString(h["state"]);
+            string cause=h.ContainsKey("failure")?Convert.ToString(h["failure"]):"";
+            bool busy=h.ContainsKey("active");
+            ready=phase=="ready"||phase=="paused";
+            paused=phase=="paused";draining=phase=="draining"||phase=="stopped";
+            recording.Checked=Recording;
+            toggle.Enabled=ready;
+            string badge=draining||!ready?"app_icon":cause!=""?"error":paused?"paused":busy?"busy":"ready";
+            icon.Icon=images[badge];
+            counts.Text="执行中  "+(busy?"1":"0")+"       排队  "+h["queued"];
+            string title=draining?"正在退出":!ready?"等待授权":cause=="history_write_failed"?"已暂停 · 记录写入失败":
+                cause!=""?"已暂停 · 请检查任务":paused?"已暂停":busy?"执行中 · "+h["active"]:"就绪 · 等待任务";
+            Status(title);
+            if(cause=="history_write_failed"&&lastError!=cause)HistoryFailed();
+            lastError=cause;
+        }catch(Exception){
+            if(!disposed){toggle.Enabled=false;icon.Icon=images["error"];Status("无法读取服务状态");}
+        }finally{polling=false;}
+    }
+    internal static readonly string History=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay","history");
+    static readonly string Disabled=Path.Combine(Path.GetDirectoryName(History),"recording.off");
+    internal bool Recording {get{return !File.Exists(Disabled);}}
+    readonly ToolStripMenuItem recording=new ToolStripMenuItem("录制任务面板（含正文）"){CheckOnClick=true};
+    internal RelayTray(string config,Action<string> send) {
+        emit=send;
+        var parts=config.Split(' ');
+        if(parts.Length!=4 || parts[0]!="CONNECT" ||
+           !Regex.IsMatch(parts[1],@"\Ahttp://127\.0\.0\.1:[0-9]{1,5}\z") ||
+           !Regex.IsMatch(parts[3],@"\A[0-9a-f]{64}\z") ||
+           !Regex.IsMatch(parts[2],@"\A[0-9a-f]{64}\z")) throw new InvalidDataException();
+        var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay");
+        Directory.CreateDirectory(dir);
+        file=Path.Combine(dir,"session-"+System.Diagnostics.Process.GetCurrentProcess().SessionId+".bin");
+        var secure=ProtectedData.Protect(Encoding.UTF8.GetBytes(parts[1]+"\n"+parts[2]+"\n"+parts[3]),null,DataProtectionScope.CurrentUser);
+        File.WriteAllBytes(file,secure);
+        foreach(string name in new[]{"app_icon","busy","ready","paused","error"})
+            images.Add(name,new Icon(Path.Combine(Dir,name+".ico"),SystemInformation.SmallIconSize));
+        menu.Font=new Font("Microsoft YaHei UI",9.5f);
+        menu.ShowImageMargin=false;menu.ShowCheckMargin=true;
+        menu.RenderMode=ToolStripRenderMode.System;
+        state.Enabled=false;
+        var open=menu.Items.Add("DiveCue   ·   打开控制台",null,(s,e)=>Launch("RelayConsole.exe"));
+        open.Font=new Font(menu.Font,FontStyle.Bold);
+        menu.Items.Add(state);menu.Items.Add(counts);
+        menu.Items.Add(new ToolStripSeparator());
+        toggle.Enabled=false;
+        toggle.Click+=(s,e)=>{
+            if(!ready||draining)return;
+            toggle.Enabled=false;
+            emit(paused?"RESUME":"PAUSE");
+            Status("正在确认服务状态…");
+        };
+        menu.Items.Add(toggle);
+        menu.Items.Add("接口调试与任务编排",null,(s,e)=>Launch("RelayTools.exe"));
+        var connect=new ToolStripMenuItem("连接信息");
+        connect.DropDownItems.Add("复制 HTTP 地址",null,(s,e)=>Copy(parts[1]));
+        connect.DropDownItems.Add("复制 WebSocket 地址",null,(s,e)=>Copy(parts[1].Replace("http:","ws:")+"/ws"));
+        connect.DropDownItems.Add("复制本次访问密钥",null,(s,e)=>Copy(parts[2]));
+        menu.Items.Add(connect);
+        string disabled=Path.Combine(dir,"recording.off");
+        recording.Checked=Recording;
+        recording.Click+=(s,e)=>{
+            try{
+                if(recording.Checked)File.Delete(disabled);else File.WriteAllText(disabled,"off");
+                recording.Checked=Recording;
+                Status(Recording?"后续任务将录制面板":"后续任务仅保留记录");
+            }catch(Exception){recording.Checked=Recording;Status("无法保存录像设置");}
+        };
+        menu.Items.Add(recording);
+        menu.Items.Add("执行记录与回放",null,(s,e)=>{
+            try{
+                Directory.CreateDirectory(History);
+                var index=Path.Combine(History,"index.html");
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(File.Exists(index)?index:History){UseShellExecute=true});
+            }catch(Exception){Status("无法打开记录目录");}
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("完成当前任务后退出（取消排队）",null,(s,e)=>{
+            draining=true;ready=false;toggle.Enabled=false;
+            Status("等待当前任务结束");
+            emit("QUIT");
+        });
+        icon=new NotifyIcon{Icon=images["app_icon"],Text="DiveCue",ContextMenuStrip=menu,Visible=true};
+        icon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)Launch("RelayConsole.exe");};
+        timer.Tick+=(s,e)=>Refresh();
+        timer.Start();
+    }
+    void Copy(string value) {
+        try{Clipboard.SetText(value);}
+        catch(System.Runtime.InteropServices.ExternalException){Status("剪贴板忙，请重试");}
+    }
+    internal void Ready(){if(!draining)Refresh();}
+    internal void Status(string message){
+        if(draining)message="正在退出";
+        toggle.Text=paused?"恢复派发":"暂停派发";
+        state.Text=message;
+        icon.Text="DiveCue · "+message.Substring(0,Math.Min(40,message.Length));
+    }
+    internal void HistoryFailed(){
+        paused=true;
+        Status("已暂停 · 执行记录写入失败");
+        icon.ShowBalloonTip(5000,"无法保存执行记录","请检查磁盘空间和目录权限，再点击恢复派发。",ToolTipIcon.Warning);
+    }
+    internal void Complete(int round,bool ok,string detail,string clip){
+        if(!ok)paused=true;
+        Status(!ok?"已暂停 · "+detail:paused?"已暂停":"已完成第 "+round+" 条，等待任务");
+        if(clip=="failed"){
+            Status(ok?(paused?"已暂停 · 录像保存失败":"任务已核验 · 录像保存失败"):"已暂停 · 未核验且录像失败");
+            icon.ShowBalloonTip(5000,"录像未保存",ok?"任务已完成。请检查磁盘空间和视频编码器。":"任务未核验，录像未保存。请先检查 Skydive。",ToolTipIcon.Warning);
+        }else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
+        else if(!ok)icon.ShowBalloonTip(4000,"DiveCue","任务未核验，已暂停。请检查 Skydive 后从托盘恢复。",ToolTipIcon.Warning);
+    }
+    public void Dispose(){
+        disposed=true;timer.Stop();timer.Dispose();
+        icon.Visible=false;icon.Dispose();menu.Dispose();
+        foreach(var image in images.Values)image.Dispose();
+        try{File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+}
+}

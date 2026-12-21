@@ -1,0 +1,45 @@
+name: Windows checks
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run verify
+      - name: Compile Windows helpers
+        shell: pwsh
+        run: ./build.ps1 -SkipConsole
+      - name: Exercise query helpers with local fixtures
+        shell: pwsh
+        run: ./scripts/test-queries.ps1
+
+  flutter:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.8'
+      - run: flutter pub get
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - run: flutter build windows --release --no-pub

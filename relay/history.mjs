@@ -1,0 +1,125 @@
+import {readFileSync,writeFileSync,mkdirSync,existsSync,renameSync,unlinkSync,statSync} from 'node:fs';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+
+const clip=/^[0-9a-f]{32}\.mp4$/;
+// A Windows reader can briefly deny replacement of an open index. Retry only
+// the atomic rename, never the event append or the task that triggered it.
+const delayBuffer=new Int32Array(new SharedArrayBuffer(4));
+const retryDelays=[10,25,50,100];
+export function publishIndex(file,replace=renameSync){
+  for(let attempt=0;;attempt++){
+    try{return replace(file+'.new',file);}
+    catch(error){
+      if(attempt>=retryDelays.length || !['EBUSY','EPERM','EACCES'].includes(error.code))throw error;
+      Atomics.wait(delayBuffer,0,0,retryDelays[attempt]);
+    }
+  }
+}
+export function renderHistory(rows,demo=false){
+  const data=JSON.stringify({rows,demo}).replaceAll('<','\\u003c');
+  return readFileSync(new URL('history.html',import.meta.url),'utf8').replace('/*DATA*/null',()=>data);
+}
+
+export function openHistory(root,limit=200,policy={}){
+  mkdirSync(root,{recursive:true});
+  // SQLite releases the exclusive writer lease even if the host crashes.
+  const lease=new DatabaseSync(join(root,'writer.sqlite'),{timeout:0});
+  try{
+    lease.exec('BEGIN IMMEDIATE');
+    let closed=false;
+    const write=createWriter(root,limit,policy);
+    const record=(...args)=>{
+      if(closed)throw Error('history_closed');
+      return write(...args);
+    };
+    record.snapshot=()=>write.snapshot();
+    record.flush=()=>{if(closed)throw Error('history_closed');write.flush();};
+    record.close=()=>{if(!closed){lease.close();closed=true;}};
+    return record;
+  }catch(e){
+    lease.close();
+    if(e.errcode===5)throw Error('history_busy');
+    throw e;
+  }
+}
+function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<0||!Number.isSafeInteger(maxAgeMs)||maxAgeMs<0)throw Error('invalid_retention');
+  const json=join(root,'history.json');
+  const index=join(root,'index.html');
+  const rows=existsSync(json)?JSON.parse(readFileSync(json,'utf8')):[];
+  for(const row of rows){
+    if(row.state==='running'||row.state==='queued'){
+      if(row.state==='queued')row.submitted=false;
+      row.state='interrupted';
+      row.events.push({state:'interrupted',at:Date.now()});
+    }
+    if(row.video&&(!clip.test(row.video)||!existsSync(join(root,row.video)))){
+      delete row.video;row.recording='missing';
+    }
+  }
+  function save(file,content){
+    writeFileSync(file+'.new',content);
+    publishIndex(file);
+  }
+  const removed=[];
+  function flush(){
+    removed.push(...rows.splice(limit));
+    let remaining=maxBytes;
+    const cutoff=Date.now()-maxAgeMs;
+    // Newest first. Only files explicitly owned by indexed jobs are eligible.
+    for(const row of rows){
+      if(!clip.test(row.video))continue;
+      let size;
+      try{size=statSync(join(root,row.video)).size;}
+      catch(e){
+        if(e.code!=='ENOENT')throw e;
+        delete row.video;row.recording='missing';continue;
+      }
+      if(row.created<cutoff || size>remaining){
+        removed.push({video:row.video});
+        delete row.video;row.recording='expired';
+      }else remaining-=size;
+    }
+    save(json,JSON.stringify(rows));
+    save(index,renderHistory(rows));
+    for(let i=removed.length-1;i>=0;i--){
+      const row=removed[i];
+      if(clip.test(row.video)&&!rows.some(r=>r.video===row.video)){
+        try{unlinkSync(join(root,row.video));}catch(e){if(e.code!=='ENOENT')continue;}
+      }
+      removed.splice(i,1);
+    }
+  }
+  flush();
+  function record(result,channel){
+    const at=Date.now();
+    let row;
+    if(result.state==='queued'){
+      result.recordId=randomUUID();
+      row={key:result.recordId,id:result.id,action:result.action,channel,created:at,events:[]};
+      rows.unshift(row);
+    }else row=rows.find(r=>r.key===result.recordId);
+    if(!row)throw Error('history_record_missing');
+    if(result.state!=='tool' && result.state!=='step')row.state=result.state;
+    if(result.stepCount)row.stepCount=result.stepCount;
+    if(result.tool)row.tool=result.tool;
+    if(result.toolState)row.toolState=result.toolState;
+    if(result.toolError)row.toolError=result.toolError;
+    if(result.toolMs!==undefined)row.toolMs=result.toolMs;
+    row.events.push({state:result.state,at,...(result.step?{step:result.step}:{}),...(result.state==='tool'?{outcome:result.toolState}:{})});
+    if(result.submitted!==undefined)row.submitted=result.submitted;
+    row.elapsedMs=result.elapsedMs;
+    row.reason=result.reason??result.bridgeState;
+    if(clip.test(result.recording)){
+      if(existsSync(join(root,result.recording)))row.video=result.recording;
+      else row.recording='missing';
+    }
+    else if(result.recording==='failed'||result.recording==='off')row.recording=result.recording;
+    flush();
+  }
+  record.snapshot=()=>rows;
+  record.flush=flush;
+  return record;
+}

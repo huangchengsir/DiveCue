@@ -1,0 +1,389 @@
+import http from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { WebSocketServer, WebSocket } from 'ws';
+
+import {binaries} from './runtime.mjs';
+import {workflow,executeSteps} from './workflow.mjs';
+export const path=fileURLToPath(new URL('RelayCheck.exe',binaries));
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+const integer = (v,min,max) => Number.isInteger(v) && v>=min && v<=max;
+function taskSpec(o) {
+  if (!o || typeof o!=='object' || !/^[a-zA-Z0-9_-]{1,40}$/.test(typeof o.id==='string'?o.id:'')) return;
+  const keys=Object.keys(o).sort().join(',');
+  const linked=keys==='action,id,prompt,tool,value' && typeof o.tool==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(o.tool)
+    && typeof o.value==='string' && /^[A-Za-z0-9_-]{1,64}$/.test(o.value);
+  if((keys==='action,id,prompt'||linked) && o.action==='ask' && typeof o.prompt==='string' &&
+    o.prompt.isWellFormed() && o.prompt.trim() && o.prompt.length<=500 &&
+    !/[\p{Cc}\p{Cf}]/u.test(o.prompt.replace(/[\r\n\t]/g,'')))
+    return ['ask '+Buffer.from(o.prompt).toString('base64')+(linked?' '+o.tool+' '+o.value:''),null];
+  if(keys==='action,id,word' && o.action==='write' && typeof o.word==='string' && /^[a-z]{2,24}$/.test(o.word))
+    return [o.action+' '+o.word,null];
+  if(keys==='action,failed,feature,id,passed' && o.action==='brief' && ['sync','search','export'].includes(o.feature)
+     && integer(o.passed,1,99) && integer(o.failed,1,99))
+    return ['brief '+o.feature+' '+o.passed+' '+o.failed,null];
+  if(keys==='action,code,id' && o.action==='fill' && integer(o.code,100000,999999))
+    return ['fill '+o.code,o.code];
+  if(keys==='a,action,b,id' && o.action==='add' && integer(o.a,100000,499999) && integer(o.b,100000,499999))
+    return ['add '+o.a+' '+o.b,o.a+o.b];
+}
+export async function start(worker, key=randomBytes(32).toString('hex'), {resident=false,record,resolveTool,queryTool,desktop=false}={}) {
+  const tasks=new Map(), queue=[];
+  let active,stopped=false,paused=false,workerPid,round=0,requests=0,failure;
+  const controlKey=resident&&desktop?randomBytes(32).toString('hex'):null;
+  let historyIssue;
+  let draining=false,storageError=false,closed=false;
+  function revision(tool){
+    try{
+      const version=resolveTool?.(tool);
+      return /^[a-f0-9]{64}$/.test(version)?version:null;
+    }catch{return null;}
+  }
+  function historyFailed(error){
+    historyIssue=['EPERM','ENOSPC','EACCES','EBUSY','EIO','EROFS','ENOENT'].includes(error?.code)?error.code:'write_error';
+    if(!storageError){
+      console.error('History write failed',historyIssue);
+      if(resident && !desktop && worker.stdin.writable)worker.stdin.write('HISTORY_FAILED\n');
+    }
+    storageError=true;paused=true;failure='history_write_failed';
+  }
+  const retention=record?.flush && setInterval(()=>{
+    if(!storageError)try{record.flush();}catch(e){historyFailed(e);}
+  },3600000).unref();
+  const auth=Buffer.from('Bearer '+key);
+  const sockets=new WebSocketServer({noServer:true,maxPayload:4608,perMessageDeflate:false});
+  function send(ws,payload){
+    if(ws.readyState!==WebSocket.OPEN)return;
+    if(ws.bufferedAmount>131072)return ws.terminate();
+    ws.send(JSON.stringify({seq:++ws.seq,...payload}));
+  }
+  function snapshot(ws,task){
+    if(task.state==='running'||task.state==='queued')ws.follow.add(task.id);
+    else ws.follow.delete(task.id);
+    send(ws,{type:'task.'+task.state,task});
+  }
+  function persist(task,channel){
+    if(!record)return true;
+    try{record(task,channel);return true;}
+    catch(e){task.historyError=true;historyFailed(e);return false;}
+  }
+  function notify(task){
+    persist(task);
+    for(const ws of sockets.clients)if(ws.follow.has(task.id))snapshot(ws,task);
+  }
+  function cancelQueue(){
+    for(const j of queue.splice(0)){
+      Object.assign(j.result,{state:'cancelled',submitted:false});
+      if(draining)j.result.reason='tray_exit';
+      notify(j.result);
+    }
+  }
+  const sendJob=(job,line)=>{
+    job.round=++round;
+    log('dispatch',job.result.id,round,workerPid);
+    worker.stdin.write((job.noVideo?'NO_VIDEO ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
+  };
+  async function prepare(job){
+    const r=job.result;
+    const progress=step=>{
+      r.steps.push(step);
+      persist({...r,state:'step',step});
+      for(const ws of sockets.clients)if(ws.follow.has(r.id))send(ws,{type:'task.step',task:r,step});
+    };
+    const outcome=await executeSteps(job.steps,job.versions,queryTool,progress,
+      ()=>active===job && !storageError && !draining);
+    if(active!==job)return;
+    if(outcome.error||storageError||draining){
+      const reason=draining?'tray_exit':storageError?'history_write_failed':outcome.error;
+      Object.assign(r,{state:'cancelled',reason,submitted:false});
+      notify(r);active=null;
+      if(draining)return abort('tray_exit');
+      return dispatch();
+    }
+    sendJob(job,'context '+job.line.split(' ')[1]+' '+Buffer.from(outcome.data).toString('base64'));
+  }
+  const dispatch=()=>{
+    if(active || stopped || draining || paused || !queue.length || !workerPid)return;
+    active=queue.shift();
+    if((active.result.tool && revision(active.result.tool)!==active.version) ||
+       active.steps?.some((s,i)=>revision(s.tool)!==active.versions[i])){
+      Object.assign(active.result,{state:'cancelled',reason:'tool_changed',submitted:false});
+      notify(active.result);
+      active=null;
+      return dispatch();
+    }
+    active.result.state='running';
+    notify(active.result);
+    if(storageError){
+      Object.assign(active.result,{state:'cancelled',reason:'history_write_failed',submitted:false});
+      notify(active.result);active=null;return;
+    }
+    if(active.steps)return void prepare(active);
+    sendJob(active,active.line);
+  };
+  const abort=(why)=>{
+    if(stopped)return;
+    failure=why;
+    stopped=true;
+    if(active){
+      Object.assign(active.result,active.round?{state:'unverified',reason:why}:{state:'cancelled',submitted:false,reason:why});
+      notify(active.result);
+    }
+    active=null;
+    cancelQueue();
+    if(resident && !worker.stdin.destroyed)worker.stdin.end('end\n');
+  };
+  const done=new Promise(resolve=>{
+    worker.once('exit',code=>resolve([code]));
+    worker.once('error',()=>resolve([1]));
+  });
+  worker.stdin.on('error',()=>abort('pipe_closed'));
+  worker.on('error',()=>abort('startup_failed'));
+  worker.on('exit',code=>{ log('target_exit',code);abort('worker_exit'); });
+  createInterface({input:worker.stdout}).on('line',msg=>{
+    if(!resident)log('local',/^ANSWER /.test(msg)?'Text receipt received':msg);
+    const [event,n,pid,reason,elapsed,attempted,submitted,working,verified,stop]=msg.split(' ');
+    if(resident && ['PAUSE','RESUME','QUIT'].includes(event)){control(event.toLowerCase());return;}
+    if(event==='UAC_REQUEST'){requests++; return;}
+    if(event==='READY' && !workerPid){workerPid=Number(n);dispatch();return;}
+    if(event==='TOOL' && active && Number(n)===active.round && ['ok','failed','changed'].includes(pid)){
+      active.result.toolState=pid;
+      if(/^(?:http_[1-5]\d\d|timeout|network|field_missing|invalid_config)$/.test(reason))active.result.toolError=reason;
+      if(/^\d{1,9}$/.test(elapsed))active.result.toolMs=Number(elapsed);
+      persist({...active.result,state:'tool'});
+      for(const ws of sockets.clients)if(ws.follow.has(active.result.id))send(ws,{type:'task.tool',task:active.result});
+      return;
+    }
+    if(resident && event==='VIDEO'){
+      if(active && Number(n)===active.round && /^(?:[a-f0-9]{32}\.mp4|off|failed)$/.test(pid)){
+        active.result.recording=pid;
+      }
+      return;
+    }
+    if(event==='ERROR'){
+      if(n==='Preflight' && /^[a-z0-9_]{1,48}$/.test(pid))return abort('preflight_'+pid);
+      return abort(n==='Win32' && /^\d+$/.test(pid)?'win32_'+pid:'local_error');
+    }
+    if(event==='ANSWER'){
+      if(!active || !active.token || Number(n)!==active.round || pid!==active.token || active.answer)
+        return abort('correlation_failed');
+      const answer=Buffer.from(reason??'','base64').toString('utf8');
+      const format=active.result.action==='brief'?/^(?=.*[\u3400-\u9fff])[\u3400-\u9fff0-9 ，。、：；！,.]{1,64}$/:/^[\u3400-\u9fff]{1,16}$/;
+      const valid=active.result.action==='ask' ?
+        answer.trim() && answer.length<=1500 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(answer)
+        : format.test(answer);
+      if(!valid ||Buffer.from(answer).toString('base64')!==reason)
+        return abort('invalid_answer');
+      active.answer=answer;
+      active.result.clicked=true;
+      return;
+    }
+    if(event==='MATCH' && active && active.expected!==null && Number(n)===active.round && Number(pid)===active.expected){
+      active.result.clicked=true;active.result.value=Number(pid);return;
+    }
+    if(event!=='PASS' && event!=='FAIL')return;
+    if(!active || Number(n)!==active.round || Number(pid)!==workerPid)return abort('correlation_failed');
+    const r=active.result;
+    const ok=event==='PASS' && reason==='verified' && r.clicked && (!r.tool||r.toolState==='ok') && [attempted,submitted,working,verified].every(v=>v==='True') && stop==='False' && /^\d+$/.test(elapsed);
+    Object.assign(r,{state:ok?'verified':'unverified',bridgeState:reason,workerPid,elapsedMs:Number(elapsed),
+      attempted:attempted==='True',submitted:submitted==='True',working:working==='True',verified:ok,stopSent:stop==='True'});
+    if(ok && active.answer)Object.assign(r,{text:active.answer,source:'window'});
+    if(r.toolState==='changed')r.reason='tool_changed';
+    else if(r.toolState==='failed')r.reason='tool_failed';
+    notify(r);
+    active=null;
+    if(draining)return abort('tray_exit');
+    if(!ok){
+      if(!resident || event!=='FAIL')return abort('unverified');
+      paused=true;if(!storageError)failure=r.reason??reason;
+      cancelQueue();
+      return;
+    }
+    dispatch();
+  });
+  function health(){
+    return {state:stopped?'stopped':draining?'draining':paused?'paused':workerPid?'ready':'starting',
+      workerPid,requests,round,queued:queue.length,active:active?.result.id,failure,
+      history:record?(storageError?'error':'ready'):undefined,historyIssue};
+  }
+  function control(action,id,recordId){
+    if(stopped||draining)return 409;
+    if(action==='quit'){
+      draining=true;cancelQueue();
+      if(!active)abort('tray_exit');
+      return 200;
+    }
+    if(!workerPid)return 409;
+    if(action==='pause'){paused=true;return 200;}
+    if(action==='resume'){
+      if(storageError){
+        try{
+          if(!record?.flush)throw Error('history_unavailable');
+          record.flush();storageError=false;historyIssue=undefined;
+        }catch(e){
+          historyFailed(e);
+          if(!desktop && worker.stdin.writable)worker.stdin.write('HISTORY_FAILED\n');
+          return 503;
+        }
+      }
+      paused=false;failure=undefined;dispatch();return 200;
+    }
+    if(!['cancel','first'].includes(action))return 400;
+    const index=queue.findIndex(j=>j.result.id===id&&j.result.recordId===recordId);
+    if(index===-1||!recordId)return 409;
+    const [job]=queue.splice(index,1);
+    if(action==='first')queue.unshift(job);
+    else{
+      Object.assign(job.result,{state:'cancelled',reason:'user_cancelled',submitted:false});
+      notify(job.result);
+    }
+    return 200;
+  }
+  function authorize(req){
+    if(req.headers.host!==server.address()?.address+':'+server.address()?.port || req.headers.origin!==undefined)return 403;
+    const hdr=Buffer.from(req.headers.authorization??'');
+    if(hdr.length!==auth.length || !timingSafeEqual(hdr,auth))return 401;
+    return 0;
+  }
+  const server=http.createServer({maxHeaderSize:4096,requestTimeout:5000,headersTimeout:5000},async(req,res)=>{
+    function reply(code,data={}) {
+      res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Connection':'close'});
+      res.end(JSON.stringify(data));
+    }
+    const denied=authorize(req);
+    if(denied)return reply(denied);
+    if(req.method==='GET' && req.url==='/health')return reply(200,health());
+    if(controlKey && (req.url==='/dashboard'||req.url==='/control')){
+      const supplied=Buffer.from(req.headers['x-relay-control']??'');
+      if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
+      if(req.method==='GET' && req.url==='/dashboard'){
+        return reply(200,{...health(),queue:queue.map(j=>j.result),current:active?.result,
+          rows:record?.snapshot?.()??[]});
+      }
+      if(req.method!=='POST'||req.url!=='/control')return reply(405);
+    }
+    if(req.method==='GET' && /^\/tasks\/[\w-]{1,40}$/.test(req.url)){
+      const j=tasks.get(req.url.slice(7));return reply(j?200:404,j?.result);
+    }
+    if(req.method!=='POST'||(req.url!=='/tasks'&&!(controlKey&&req.url==='/control')))return reply(404);
+    if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type']??''))return reply(415);
+    if(!integer(Number(req.headers['content-length']),1,4096))return reply(413);
+    let o;
+    try{const chunks=[];for await(const b of req)chunks.push(b);
+      o=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+    }catch{return reply(400);}
+    if(req.url==='/control'){
+      if(!o||typeof o.action!=='string')return reply(400);
+      return reply(control(o.action,o.id,o.recordId),health());
+    }
+    const source=req.headers['x-relay-client'];
+    submit(o,reply,source==='mcp'?'MCP':source==='ui'?'控制台':'HTTP');
+  });
+  function submit(o,reply,channel='WebSocket'){
+    let confirmed;
+    if(channel==='控制台' && o?.toolRevision!==undefined){
+      confirmed=o.toolRevision;
+      if(!o.tool||typeof confirmed!=='string'||!/^[a-f0-9]{64}$/.test(confirmed))return reply(400);
+      delete o.toolRevision;
+    }
+    const noVideo=o?.record===false;
+    if(noVideo)delete o.record;
+    let steps,confirmedSteps;
+    if(o?.steps!==undefined){
+      if(o.action!=='ask'||o.tool!==undefined||!resident||!queryTool)return reply(400);
+      const parsed=workflow.safeParse(o.steps);
+      if(!parsed.success)return reply(400,{error:'invalid_task'});
+      steps=parsed.data;
+      delete o.steps;
+      if(channel==='控制台'){
+        confirmedSteps=o.revisions;delete o.revisions;
+        if(!Array.isArray(confirmedSteps)||confirmedSteps.length!==steps.length)return reply(400);
+      }
+    }
+    const spec=taskSpec(o);
+    if(!spec)return reply(400);
+    const old=tasks.get(o.id);
+    if(old)return old.line===spec[0] && old.noVideo===noVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
+    if(draining)return reply(503,{error:'draining'});
+    if(stopped||paused||!workerPid)return reply(503,{error:storageError?'history_write_failed':paused?'paused':'unavailable'});
+    if(queue.length>=24)return reply(429,{error:'queue_full'});
+    const version=o.tool?revision(o.tool):null;
+    if(o.tool&&!version)return reply(422,{error:'tool_unavailable'});
+    if(confirmed&&confirmed!==version)return reply(409,{error:'tool_changed'});
+    const versions=steps?.map(step=>revision(step.tool));
+    if(versions?.includes(null))return reply(422,{error:'tool_unavailable'});
+    if(confirmedSteps?.some((v,i)=>v!==versions[i]))return reply(409,{error:'tool_changed'});
+    if(tasks.size>=256){
+      for(const [id,item] of tasks){
+        if(['verified','cancelled','unverified'].includes(item.result.state)){tasks.delete(id);break;}
+      }
+    }
+    const j={noVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
+    if(spec[1]===null)j.token=randomBytes(12).toString('hex');
+    if(steps){j.steps=steps;j.versions=versions;j.result.steps=[];j.result.stepCount=steps.length;}
+    if(o.tool){j.result.tool=o.tool;j.version=version;}
+    if(!persist(j.result,channel)){
+      Object.assign(j.result,{state:'cancelled',reason:'history_write_failed',submitted:false});
+      if(j.result.recordId)persist(j.result);
+      return reply(503,{error:'history_write_failed'});
+    }
+    tasks.set(o.id,j);queue.push(j);
+    log('submit',o.id,o.action,'queued',queue.length);
+    reply(202,j.result);dispatch();
+  }
+  server.on('upgrade',(req,socket,head)=>{
+    socket.on('error',()=>socket.destroy());
+    const error=authorize(req)||(req.url!=='/ws'?404:sockets.clients.size>=16?503:0);
+    if(error)return socket.end('HTTP/1.1 '+error+' '+http.STATUS_CODES[error]+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    sockets.handleUpgrade(req,socket,head,ws=>{
+      ws.follow=new Set();ws.seq=0;
+      ws.on('error',()=>ws.terminate());
+      ws.on('message',(data,binary)=>{
+        const reject=(code,id)=>send(ws,{type:'error',code,id});
+        if(binary)return reject(400);
+        let m;
+        try{m=JSON.parse(data.toString());}catch{return reject(400);}
+        if(m?.type==='task.submit'){
+          const id=typeof m.task?.id==='string'?m.task.id:undefined;
+          return submit(m.task,(code,task)=>code>=400?send(ws,{type:'error',code,id,error:task?.error}):snapshot(ws,task));
+        }
+        if(m?.type==='task.get' && typeof m.id==='string' && /^[\w-]{1,40}$/.test(m.id)){
+          const task=tasks.get(m.id);
+          return task?snapshot(ws,task.result):reject(404,m.id);
+        }
+        return reject(400);
+      });
+    });
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const url='http://127.0.0.1:'+server.address().port;
+  if(resident)worker.stdin.write('CONNECT '+url+' '+key+(controlKey?' '+controlKey:'')+'\n');
+  log('LISTEN',url);
+  return {url,key,done,close(){
+    if(closed)return;
+    closed=true;
+    if(!stopped)abort('relay_closed');
+    clearInterval(retention);
+    record?.close?.();
+    for(const ws of sockets.clients)ws.terminate();
+    sockets.close();server.close();server.closeAllConnections();
+    if(worker.stdin.writable)worker.stdin.end('end\n');
+  }};
+}
+
+if(process.argv[1]===fileURLToPath(import.meta.url)){
+  if(!process.send)throw Error('Use verify.mjs for an isolated test session');
+  const child=spawn(path,[],{stdio:['pipe','pipe','inherit'],windowsHide:false});
+  const relay=await start(child);
+  process.send({url:relay.url,key:relay.key});
+  let closing=false;
+  const timer=setTimeout(close,325000);
+  function close(){if(closing)return;closing=true;clearTimeout(timer);relay.close();if(process.connected)process.disconnect();}
+  process.on('message',m=>{if(m==='end')close();});
+  process.on('disconnect',close);
+  relay.done.then(([code])=>{process.exitCode=code??1;});
+}
