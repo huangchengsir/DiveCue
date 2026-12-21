@@ -6,7 +6,7 @@ DiveCue is an independent project. It does not include the Skydive application.
 
 The Windows build uses a source subset of [jnlin-re/skydive-bridge-windows](https://github.com/jnlin-re/skydive-bridge-windows/tree/38eb723338673754d7eda3e33f19021d9512d355). The local copy includes the four C# files Bridge, Composer, Desktop and Fixture plus the Interop generator. See `third_party/skydive-bridge-windows/LICENSE` for the upstream MIT license and copyright notices. Portable packages include this notice as `BRIDGE-LICENSE.txt`.
 
-The local Bridge and Composer changes support Edge desktop jobs, check the exact pending instruction and wait for the Windows input control to settle before submission.
+The local Bridge and Composer changes support cross-application and Edge desktop jobs, check the exact pending instruction and wait for the Windows input control to settle before submission.
 
 ## Runtimes and dependencies
 

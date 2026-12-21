@@ -59,20 +59,24 @@
 
 </details>
 
-### 桌面执行（v0.3.4 实验功能，仅限 Microsoft Edge）
+### 桌面执行（实验功能）
 
-当前支持在已打开的 Microsoft Edge 中操作网页。暂不支持以飞书、微信、Excel 等原生桌面应用为目标。启动服务时核对 `RelayCheck.exe` 并完成一次 UAC。保持一个可见的 Edge 窗口和空白的 Skydive 输入框。在「新建任务」中选「桌面执行」。每条指令限单行 700 字符，立即占用桌面，最长等待 120 秒。桌面任务与其他任务互斥。请在场监督，遇到登录和验证码时手动接管。应用范围由指令约束，无法隔离系统桌面。
+在「新建任务」中选择「桌面执行」。默认让 Skydive 按自然语言打开、选择或切换应用，无需预先打开 Edge。DiveCue 不设置应用白名单。实际能否操作取决于 Skydive、Windows 权限和目标应用。旧版服务仅提供 Edge 模式，升级时请退出旧托盘并启动新版。
+
+启动服务时核对 `RelayCheck.exe` 并完成一次 UAC。保持 Skydive 输入框为空。每条指令限单行 700 字符，立即占用桌面，最长等待 120 秒。桌面任务与其他任务互斥。请在场监督，遇到登录和验证码时手动接管。应用范围由指令约束，无法隔离系统桌面。
 
 也可以在 PowerShell 中通过本机控制通道提交。每项新任务用独立编号。DiveCue 只在发送前失败、仍聚焦同一输入框、确认本次刚写入的指令逐字匹配时尝试清理。已有草稿、失焦或发送情况不确定时会保留内容。未确认上次任务状态前切勿再次提交。
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $id = [guid]::NewGuid().ToString('N')
-@{id=$id; action='desktop'; app='msedge'; prompt='在新标签页打开 https://github.com/huangchengsir/DiveCue 并停在项目首页。'} | ConvertTo-Json -Compress | .\relay.exe desktop
+@{id=$id; action='desktop'; app='auto'; prompt='打开计算器计算 125 乘 36，把结果写到记事本的新标签页，不要保存。'} | ConvertTo-Json -Compress | .\relay.exe desktop
 .\relay.exe get $id
 ```
 
-无预期文字时，观察到 Skydive 执行并结束后回执为 `review`，需核对实际网页。可选 `expected` 限 160 字符，匹配新增的可见窗口元素完整名称或值。开始前已存在相同文字会拒绝派发。即使 `verified` 也只证明出现了该文字。超时或结果异常时暂停，先查看实际结果再恢复。桌面任务不录屏。普通任务密钥、WebSocket 和 MCP 不能提交桌面操作。
+省略 `app` 或选择 `auto` 时，Skydive 自行选择应用。观察到执行结束后回执为 `review`，请在目标应用核对实际结果。DiveCue 不会扫描所有应用查找预期文字。桌面任务不录屏。普通任务密钥、WebSocket 和 MCP 不能提交桌面操作。
+
+如需兼容旧任务，选择「仅 Edge」或传入 `app='msedge'`，保持一个可见的 Edge 窗口。仅此模式可选填 `expected`，限 160 字符，匹配新增的可见窗口元素完整名称或值。开始前已存在相同文字会拒绝派发。即使 `verified` 也只证明出现了该文字。超时或结果异常时暂停，先查看实际结果再恢复。
 
 #### 在真实输入框验证自动清理
 
@@ -80,7 +84,7 @@ $id = [guid]::NewGuid().ToString('N')
 
 ```powershell
 $id = [guid]::NewGuid().ToString('N')
-@{id=$id; action='desktop'; app='msedge'; probe='draft'} | ConvertTo-Json -Compress | .\relay.exe desktop
+@{id=$id; action='desktop'; app='auto'; probe='draft'} | ConvertTo-Json -Compress | .\relay.exe desktop
 .\relay.exe get $id
 ```
 
@@ -92,7 +96,8 @@ $id = [guid]::NewGuid().ToString('N')
 # $originalPrompt 为上次提交时保存的原始字符串
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $id = [guid]::NewGuid().ToString('N')
-@{id=$id; action='desktop'; app='msedge'; probe='recover'; prompt=$originalPrompt} | ConvertTo-Json -Compress | .\relay.exe desktop
+# app 需要与原任务一致，旧版 Edge 任务使用 msedge
+@{id=$id; action='desktop'; app='auto'; probe='recover'; prompt=$originalPrompt} | ConvertTo-Json -Compress | .\relay.exe desktop
 .\relay.exe get $id
 ```
 

@@ -12,17 +12,21 @@ export const path=fileURLToPath(new URL('RelayCheck.exe',binaries));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const integer = (v,min,max) => Number.isInteger(v) && v>=min && v<=max;
 // Only the control-authenticated route can produce a desktop command.
-function edgeSpec(o){
-  if(o?.action==='desktop'&&o.app==='msedge'&&o.probe==='draft'&&typeof o.id==='string'&&/^[a-zA-Z0-9_-]{1,40}$/.test(o.id)&&
-    Object.keys(o).sort().join(',')==='action,app,id,probe')return ['edge probe -',undefined];
-  if(!o || typeof o.id!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(o.id) ||
-     o.action!=='desktop'||o.app!=='msedge'||
+function desktopSpec(o){
+  if(!o || typeof o.id!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(o.id)||o.action!=='desktop')return;
+  // "auto" delegates app selection to Skydive. No process name or executable
+  // path from this request is ever passed to a Windows launch API.
+  if(!Object.hasOwn(o,'app'))o={...o,app:'auto'};
+  const mode=o.app==='auto'?'desktop':o.app==='msedge'?'edge':null;
+  if(!mode || (mode==='desktop'&&Object.hasOwn(o,'expected')))return;
+  if(o.probe==='draft'&&Object.keys(o).sort().join(',')==='action,app,id,probe')return [mode+' probe -',undefined];
+  if(
      !['action,app,id,prompt','action,app,expected,id,prompt','action,app,id,probe,prompt'].includes(Object.keys(o).sort().join(',')))return;
   const clean=(v,n)=>typeof v==='string' && v.isWellFormed() && v.trim() && v.length<=n && !/[\p{Cc}\p{Cf}]/u.test(v);
   if(!clean(o.prompt,700) || (o.expected!==undefined&&!clean(o.expected,160)))return;
   const encode=s=>Buffer.from(s).toString('base64');
-  if(Object.hasOwn(o,'probe'))return o.probe==='recover'?['edge '+encode(o.prompt)+' recover',undefined]:undefined;
-  return ['edge '+encode(o.prompt)+' '+(o.expected?encode(o.expected):'-'),undefined];
+  if(Object.hasOwn(o,'probe'))return o.probe==='recover'?[mode+' '+encode(o.prompt)+' recover',undefined]:undefined;
+  return [mode+' '+encode(o.prompt)+' '+(o.expected?encode(o.expected):'-'),undefined];
 }
 function taskSpec(o) {
   if (!o || typeof o!=='object' || !/^[a-zA-Z0-9_-]{1,40}$/.test(typeof o.id==='string'?o.id:'')) return;
@@ -326,7 +330,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),desktopApps:['msedge'],queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),desktopApps:['auto','msedge'],queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
       if(req.method!=='POST'||(!edge&&req.url!=='/control'))return reply(405);
@@ -350,7 +354,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     submit(o,reply,source==='mcp'?'MCP':source==='ui'?'控制台':'HTTP');
   });
   function submit(o,reply,channel='WebSocket',edge=false){
-    const edgeCommand=edge && edgeSpec(o);
+    const edgeCommand=edge && desktopSpec(o);
     if(edge&&!edgeCommand)return reply(400,{error:'invalid_task'});
     let confirmed;
     if(channel==='控制台' && o?.toolRevision!==undefined){
@@ -396,7 +400,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       }
     }
     const j={noVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
-    if(edge){j.check=!!o.expected;j.probe=o.probe;j.result.app='msedge';delete j.result.clicked;}
+    if(edge){j.check=!!o.expected;j.probe=o.probe;j.result.app=o.app??'auto';delete j.result.clicked;}
     if(spec[1]===null)j.token=randomBytes(12).toString('hex');
     if(steps){j.steps=steps;j.versions=versions;j.result.steps=[];j.result.stepCount=steps.length;}
     if(o.tool){j.result.tool=o.tool;j.version=version;}

@@ -25,6 +25,8 @@ namespace SkydiveBridge
         internal bool Demo;
         internal bool Probe;
         internal bool Recover;
+        internal bool Automatic { get { return !Demo && App=="auto"; } }
+        internal string Instruction { get { return Automatic ? Task : "Work only in the open " + App + " window. " + Task; } }
 
         internal bool Valid()
         {
@@ -59,7 +61,7 @@ namespace SkydiveBridge
                         if (job == null) report.ready = available;
                         else if(job.Recover){
                             if(report.state!="draft_present")throw new BridgeError("draft_unavailable");
-                            composer.RecoverKnownDraft("Work only in the open msedge window. "+job.Task);
+                            composer.RecoverKnownDraft(job.Instruction);
                             report.state="draft_recovered";
                             report.verified=true;
                         }
@@ -93,23 +95,31 @@ namespace SkydiveBridge
                     prompt = "In the Bridge Check window only, type " + fixture.Code +
                         " into the Test code box, then click Verify once and stop. Do not use any other app.";
                 }
+                else if(job.Automatic)
+                {
+                    // Cross-application work has no fixed window to activate or inspect.
+                    // Only observe the Skydive task lifecycle, never scan the desktop.
+                    pid=0;
+                    target=IntPtr.Zero;
+                    prompt=job.Instruction;
+                }
                 else
                 {
                     target = Desktop.Window(job.App, out pid);
-                    prompt = "Work only in the open " + job.App + " window. " + job.Task;
+                    prompt = job.Instruction;
                 }
                 // Edge may be in the background. Let Skydive select the requested tab.
                 if (job.Demo || job.App=="msedge") Desktop.CheckWindow(target, pid);
-                else Desktop.Activate(target, pid);
+                else if(!job.Automatic) Desktop.Activate(target, pid);
                 Func<bool> matches = () => job.Demo ? fixture.Verified :
-                    job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
+                    !job.Automatic && job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");
-                composer.Submit(prompt, cancel, report, job.App=="msedge");
+                composer.Submit(prompt, cancel, report, job.Automatic || job.App=="msedge");
                 var timer = Stopwatch.StartNew();
                 int idle = 0;
                 while (timer.Elapsed.TotalSeconds < job.Timeout && !cancel.WaitOne(180))
                 {
-                    Desktop.CheckWindow(target, pid);
+                    if(!job.Automatic)Desktop.CheckWindow(target, pid);
                     if (fixture != null && fixture.Verified)
                     {
                         report.verified = true;

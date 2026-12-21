@@ -43,9 +43,9 @@ const failures = {
   'draft_mismatch': '原指令与当前草稿不匹配，已保留草稿',
   'probe_cleanup_failed': '未能确认测试指令已清空，请检查 Skydive',
   'probe_write_mismatch': '未能核对刚写入的测试标记',
-  'focus_denied': '无法获得输入焦点，请将 Edge 保持在前台并确认 Skydive 输入框可用',
+  'focus_denied': '无法获得输入焦点，请确认 Skydive 输入框可用',
   'draft_changed': 'Skydive 输入框内容发生变化，请核对草稿',
-  'finished_unverified': 'Skydive 已结束，请在 Edge 核对页面结果',
+  'finished_unverified': 'Skydive 已结束，请在目标应用中核对结果',
   'expected_already_present': '预期文字已在窗口中，未派发',
   'app_not_open': '请先打开 Edge',
   'multiple_instances': '请仅保留一个可见的 Edge 窗口',
@@ -394,20 +394,23 @@ class _HomeState extends State<Home> {
 
   Future<void> compose() async {
     String prompt = '';
-    final supported = (h['desktopApps'] as List?)?.contains('msedge') == true;
+    final modes = h['desktopApps'] as List? ?? const [];
+    final supported = modes.contains('auto') || modes.contains('msedge');
+    bool automatic = modes.contains('auto');
     bool desktop = false;
     String expected = '';
     String? issue() {
       if (!desktop) return promptError(prompt);
       if (prompt.trim().isEmpty || prompt.length > 700) return '请输入 1–700 个字符。';
-      if (expected.length > 160 ||
-          (expected.isNotEmpty && expected.trim().isEmpty)) {
+      if (!automatic &&
+          (expected.length > 160 ||
+              (expected.isNotEmpty && expected.trim().isEmpty))) {
         return '预期文字应为 1–160 个字符或留空。';
       }
       if (RegExp(
         r'[\p{Cc}\p{Cf}]',
         unicode: true,
-      ).hasMatch(prompt + expected)) {
+      ).hasMatch(prompt + (automatic ? '' : expected))) {
         return '请使用单行文字，不含控制字符。';
       }
       return null;
@@ -456,9 +459,36 @@ class _HomeState extends State<Home> {
                     ),
                     gap(14),
                   ],
+                  if (desktop &&
+                      modes.contains('auto') &&
+                      modes.contains('msedge')) ...[
+                    DropdownButtonFormField<bool>(
+                      initialValue: automatic,
+                      decoration: const InputDecoration(labelText: '应用范围'),
+                      items: const [
+                        DropdownMenuItem(
+                          value: true,
+                          child: Text('自动选择应用 · 支持跨应用'),
+                        ),
+                        DropdownMenuItem(
+                          value: false,
+                          child: Text('仅 Edge · 可核对窗口文字'),
+                        ),
+                      ],
+                      onChanged: sending
+                          ? null
+                          : (value) => update(() {
+                              automatic = value ?? true;
+                              rejection = null;
+                            }),
+                    ),
+                    gap(12),
+                  ],
                   Text(
                     desktop
-                        ? 'Skydive 将操作已打开的 Edge 窗口。请在场核对，收起敏感页面，留出键鼠。遇到登录请接手。桌面任务不录像。'
+                        ? automatic
+                              ? 'Skydive 会按指令打开或切换应用。请收起敏感窗口并留出键鼠。桌面任务不录像，结束后请自行核对结果。'
+                              : 'Skydive 将操作已打开的 Edge 窗口。请在场核对，收起敏感页面，留出键鼠。遇到登录请接手。桌面任务不录像。'
                         : 'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
                     style: type(13, color: muted),
                   ),
@@ -475,13 +505,15 @@ class _HomeState extends State<Home> {
                     maxLength: desktop ? 700 : 500,
                     decoration: InputDecoration(
                       hintText: desktop
-                          ? '例如，在 Edge 新标签页打开项目主页，停在 README'
+                          ? automatic
+                                ? '例如，用计算器算出 125 × 36，把结果写入新建的记事本标签页'
+                                : '例如，在 Edge 新标签页打开项目主页，停在 README'
                           : '输入问题或需要处理的文字…',
                       errorText: prompt.isEmpty ? null : issue(),
                       errorMaxLines: 2,
                     ),
                   ),
-                  if (desktop)
+                  if (desktop && !automatic)
                     TextFormField(
                       initialValue: expected,
                       readOnly: sending,
@@ -492,7 +524,7 @@ class _HomeState extends State<Home> {
                         helperText: '留空时显示「待核对」，不自动判断操作成功',
                       ),
                     )
-                  else
+                  else if (!desktop)
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
@@ -528,8 +560,8 @@ class _HomeState extends State<Home> {
                             desktop ? 'desktop' : 'submit-ui',
                             {
                               'action': desktop ? 'desktop' : 'ask',
-                              if (desktop) 'app': 'msedge',
-                              if (desktop && expected.isNotEmpty)
+                              if (desktop) 'app': automatic ? 'auto' : 'msedge',
+                              if (desktop && !automatic && expected.isNotEmpty)
                                 'expected': expected,
                               'id': id,
                               'prompt': prompt,
@@ -802,7 +834,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.4', 11, muted),
+                    txt('Windows   /   v0.3.5', 11, muted),
                   ],
                 ),
               ),
@@ -1218,7 +1250,7 @@ class _HomeState extends State<Home> {
                               r['stepCount'] != null
                                   ? '组合查询  ·  ${r['stepCount']} 步'
                                   : r['action'] == 'desktop'
-                                  ? '桌面执行  ·  Edge'
+                                  ? '桌面执行'
                                   : r['tool'] ?? '文字任务',
                               14,
                               ink,
@@ -1331,7 +1363,7 @@ class _HomeState extends State<Home> {
                   Text(
                     r['state'] == 'verified'
                         ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
-                        : '目标窗口为 Microsoft Edge。桌面任务不录屏。',
+                        : '请在目标应用中核对实际结果。桌面任务不录屏。',
                   ),
                   gap(15),
                 ] else if (answer != null) ...[

@@ -48,6 +48,34 @@ class Mock extends RelayClient {
 }
 
 void main() {
+  testWidgets('desktop lets Skydive choose apps by default', (t) async {
+    final mock = Mock();
+    mock.data.addAll({
+      'desktopApps': ['auto', 'msedge'],
+      'state': 'ready',
+      'history': 'ready',
+      'failure': null,
+      'queued': 0,
+      'queue': [],
+    });
+    await t.pumpWidget(ConsoleApp(client: mock));
+    await t.pumpAndSettle();
+    await t.tap(find.text('新建任务'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('桌面执行'));
+    await t.pumpAndSettle();
+    expect(find.text('自动选择应用 · 支持跨应用'), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    await t.enterText(find.byType(TextField), '打开计算器和记事本');
+    await t.pumpAndSettle();
+    await t.tap(find.text('交给 Skydive 执行'));
+    await t.pumpAndSettle();
+    expect(mock.desktopJob?['app'], 'auto');
+    expect(mock.desktopJob?.containsKey('expected'), false);
+    expect(mock.desktopJob?.containsKey('record'), false);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets(
     'desktop execution uses the Edge control route without recording',
     (t) async {

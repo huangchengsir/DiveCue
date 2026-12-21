@@ -87,6 +87,30 @@ test('draft mismatch pauses dispatch and does not cause a resend',async t=>{
  assert.equal((await req('/health')).state,'paused');
  assert.equal(lines.length,1);
 });
+test('automatic desktop delegates app choice, requires control and reports review',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={action:'desktop',id:'auto1',prompt:'用计算器计算，在记事本写下结果'};
+ await req('/desktop',job,403,false);
+ await req('/tasks',job,400);
+ for(const patch of [{expected:'42'},{app:'auto',expected:'42'},{app:null},{app:'cmd'},{record:true}]){
+   await req('/desktop',{...job,...patch},400);
+ }
+ await req('/desktop',job,202);
+ assert.equal((await req('/desktop',{...job,app:'auto'})).app,'auto');
+ await req('/desktop',{...job,app:'msedge'},409);
+ assert.deepEqual(lines,['desktop '+Buffer.from(job.prompt).toString('base64')+' -']);
+ emit('FAIL 1 222 finished_unverified 100 True True True False False');
+ const receipt=await req('/tasks/auto1');
+ assert.equal(receipt.state,'review');
+ assert.equal(receipt.verified,false);
+ assert.equal(receipt.recording,'off');
+ await req('/desktop',{...job,app:'auto',probe:'recover',id:'auto2'},202);
+ assert.equal(lines[1],'desktop '+Buffer.from(job.prompt).toString('base64')+' recover');
+ emit('PASS 2 222 draft_recovered 102 False False False True False');
+ assert.equal((await req('/tasks/auto2')).submitted,false);
+ await req('/desktop',{action:'desktop',id:'auto3',probe:'draft'},202);
+ assert.equal(lines[2],'desktop probe -');
+});
 test('Edge requires control credentials, validates the target and excludes ordinary tasks',async t=>{
  const {req,lines,submit,pass}=await setup(t);
  const job={action:'desktop',id:'edge1',app:'msedge',prompt:'打开项目主页'};
@@ -122,7 +146,7 @@ test('one UAC across two Edge runs; observed completion is distinct from a match
  assert.equal((await req('/health')).requests,1);
  assert.equal(lines.length,2);
  const dashboard=await req('/dashboard');
- assert.deepEqual(dashboard.desktopApps,['msedge']);
+ assert.deepEqual(dashboard.desktopApps,['auto','msedge']);
  assert.equal(dashboard.rows[1].state,'review');
  assert.ok(!JSON.stringify(dashboard).includes(job.prompt));
 });
