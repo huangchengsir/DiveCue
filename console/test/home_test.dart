@@ -5,6 +5,7 @@ import 'package:relay_console/client.dart';
 
 class Mock extends RelayClient {
   final commands = <String>[];
+  RowData? desktopJob;
   final RowData data = {
     'state': 'paused',
     'history': 'error',
@@ -40,12 +41,44 @@ class Mock extends RelayClient {
       data.addAll({'state': 'ready', 'history': 'ready', 'failure': null});
     }
     if (cmd == 'submit-ui') commands.add(input!['prompt']);
+    if (cmd == 'desktop') desktopJob = input;
     if (cmd.startsWith('get ')) return {'recordId': 'abc', 'text': '本次回答'};
     return Map.of(data);
   }
 }
 
 void main() {
+  testWidgets(
+    'desktop execution uses the Edge control route without recording',
+    (t) async {
+      final mock = Mock();
+      mock.data.addAll({
+        'desktopApps': ['msedge'],
+        'state': 'ready',
+        'history': 'ready',
+        'failure': null,
+        'queued': 0,
+        'queue': [],
+      });
+      await t.pumpWidget(ConsoleApp(client: mock));
+      await t.pumpAndSettle();
+      await t.tap(find.text('新建任务'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('桌面执行'));
+      await t.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsNothing);
+      await t.enterText(find.byType(TextField).first, '打开项目主页');
+      await t.enterText(find.byType(TextField).last, '项目名称');
+      await t.pumpAndSettle();
+      await t.tap(find.text('交给 Skydive 执行'));
+      await t.pumpAndSettle();
+      expect(mock.desktopJob?['action'], 'desktop');
+      expect(mock.desktopJob?['expected'], '项目名称');
+      expect(mock.desktopJob?['app'], 'msedge');
+      expect(mock.desktopJob?.containsKey('record'), false);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   for (final w in [600, 850, 1192]) {
     testWidgets('dashboard navigation and recovery at $w', (tester) async {
       tester.view.physicalSize = Size(w.toDouble(), 760);

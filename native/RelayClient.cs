@@ -67,7 +67,7 @@ internal static class RelayClient {
         var req=(HttpWebRequest)WebRequest.Create(url+path);
         req.Proxy=null;req.AllowAutoRedirect=false;req.Timeout=5000;req.ReadWriteTimeout=5000;
         req.Headers["Authorization"]="Bearer "+key;
-        if(path=="/dashboard"||path=="/control"){
+        if(path=="/dashboard"||path=="/control"||path=="/desktop"){
             if(control==null)throw new InvalidDataException();
             req.Headers["X-Relay-Control"]=control;
         }
@@ -206,12 +206,12 @@ internal static class RelayClient {
                 return 0;
             }
             if(args.Length==1 && args[0]=="health"){Console.WriteLine(Http("/health"));return 0;}
-            if(args.Length==1 && (args[0]=="submit-json"||args[0]=="submit-ui")){
+            if(args.Length==1 && (args[0]=="submit-json"||args[0]=="submit-ui"||args[0]=="desktop")){
                 Console.InputEncoding=new UTF8Encoding(false,true);
                 var buffer=new char[4097];
                 int count=Console.In.ReadBlock(buffer,0,buffer.Length);
                 if(count==0 || count>4096)return 2;
-                Console.WriteLine(Http("/tasks",new string(buffer,0,count),args[0]=="submit-ui"?"ui":"mcp"));
+                Console.WriteLine(Http(args[0]=="desktop"?"/desktop":"/tasks",new string(buffer,0,count),args[0]=="submit-ui"?"ui":"mcp"));
                 return 0;
             }
             if(args.Length==2 && args[0]=="get" && Regex.IsMatch(args[1],@"\A[\w-]{1,40}\z")){
@@ -231,7 +231,7 @@ internal static class RelayClient {
                 }
                 Console.WriteLine(result);return 2;
             }
-            Console.Error.WriteLine("relay health | skydive | ask <prompt> | submit <prompt> | get <id>");return 2;
+            Console.Error.WriteLine("relay health | skydive | ask <prompt> | submit <prompt> | desktop < JSON-on-stdin | get <id>");return 2;
         }catch(Exception e){Console.Error.WriteLine("RELAY_ERROR "+ErrorCode(e));return 1;}
     }
 #endif

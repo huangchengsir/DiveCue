@@ -59,6 +59,45 @@
 
 </details>
 
+### 桌面执行（v0.3.4 实验功能，仅限 Microsoft Edge）
+
+当前支持在已打开的 Microsoft Edge 中操作网页。暂不支持以飞书、微信、Excel 等原生桌面应用为目标。启动服务时核对 `RelayCheck.exe` 并完成一次 UAC。保持一个可见的 Edge 窗口和空白的 Skydive 输入框。在「新建任务」中选「桌面执行」。每条指令限单行 700 字符，立即占用桌面，最长等待 120 秒。桌面任务与其他任务互斥。请在场监督，遇到登录和验证码时手动接管。应用范围由指令约束，无法隔离系统桌面。
+
+也可以在 PowerShell 中通过本机控制通道提交。每项新任务用独立编号。DiveCue 只在发送前失败、仍聚焦同一输入框、确认本次刚写入的指令逐字匹配时尝试清理。已有草稿、失焦或发送情况不确定时会保留内容。未确认上次任务状态前切勿再次提交。
+
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$id = [guid]::NewGuid().ToString('N')
+@{id=$id; action='desktop'; app='msedge'; prompt='在新标签页打开 https://github.com/huangchengsir/DiveCue 并停在项目首页。'} | ConvertTo-Json -Compress | .\relay.exe desktop
+.\relay.exe get $id
+```
+
+无预期文字时，观察到 Skydive 执行并结束后回执为 `review`，需核对实际网页。可选 `expected` 限 160 字符，匹配新增的可见窗口元素完整名称或值。开始前已存在相同文字会拒绝派发。即使 `verified` 也只证明出现了该文字。超时或结果异常时暂停，先查看实际结果再恢复。桌面任务不录屏。普通任务密钥、WebSocket 和 MCP 不能提交桌面操作。
+
+#### 在真实输入框验证自动清理
+
+保持 Skydive 空输入框可用。下面的自检会写入随机标记，在发送前取消并再次读取输入框。查询结果中应同时看到 `bridgeState=draft_cleaned`、`verified=true` 和 `submitted=false`。自检不会调用模型。已有草稿会阻止自检。
+
+```powershell
+$id = [guid]::NewGuid().ToString('N')
+@{id=$id; action='desktop'; app='msedge'; probe='draft'} | ConvertTo-Json -Compress | .\relay.exe desktop
+.\relay.exe get $id
+```
+
+#### 清理上次运行遗留的草稿
+
+仅当上次任务的 `attempted` 和 `submitted` 都为 `false`，并且保留了原始指令时，才使用本机管理通道的 `recover`。将原任务的 `prompt` 原样传入，保留标点和空格，无需添加 DiveCue 的英文前缀。普通任务不会自动清除已有草稿。
+
+```powershell
+# $originalPrompt 为上次提交时保存的原始字符串
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$id = [guid]::NewGuid().ToString('N')
+@{id=$id; action='desktop'; app='msedge'; probe='recover'; prompt=$originalPrompt} | ConvertTo-Json -Compress | .\relay.exe desktop
+.\relay.exe get $id
+```
+
+DiveCue 会尝试从预览恢复编辑框，连续两次比对完整指令，再清空并检查状态。回执应包含 `bridgeState=draft_recovered`、`verified=true` 和 `submitted=false`。若无法确认控件或正文，应用会保留草稿并暂停。清理不会重新发送原任务。
+
 ### Skydive 存活检测
 
 托盘每 1.3 秒检查当前 Windows 会话中的 Skydive 进程。关闭控制台后仍会检查。无需启动中转，也可以在便携包目录运行 `.\relay.exe skydive` 查看本次检测结果。该命令不申请 UAC、不读取屏幕、不发送任务。

@@ -155,7 +155,8 @@ internal sealed class RelayTray : IDisposable {
         if(clip=="failed"){
             Status(ok?(paused?"已暂停 · 录像保存失败":"任务已核验 · 录像保存失败"):"已暂停 · 未核验且录像失败");
             icon.ShowBalloonTip(5000,"录像未保存",ok?"任务已完成。请检查磁盘空间和视频编码器。":"任务未核验，录像未保存。请先检查 Skydive。",ToolTipIcon.Warning);
-        }else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
+          }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对 Edge 页面。",ToolTipIcon.Info);
+          else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
         else if(!ok)icon.ShowBalloonTip(4000,"DiveCue","任务未核验，已暂停。请检查 Skydive 后从托盘恢复。",ToolTipIcon.Warning);
     }
     public void Dispose(){

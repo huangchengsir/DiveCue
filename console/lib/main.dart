@@ -26,6 +26,7 @@ const pageIcons = [
   Icons.tune_rounded,
 ];
 const labels = {
+  'review': '待核对',
   'sending': '正在提交',
   'unknown': '派发待确认',
   'queued': '等待中',
@@ -38,6 +39,17 @@ const labels = {
   'step': '查询步骤',
 };
 const failures = {
+  'draft_unavailable': '当前没有可核对的编辑框，未清除草稿',
+  'draft_mismatch': '原指令与当前草稿不匹配，已保留草稿',
+  'probe_cleanup_failed': '未能确认测试指令已清空，请检查 Skydive',
+  'probe_write_mismatch': '未能核对刚写入的测试标记',
+  'focus_denied': '无法获得输入焦点，请将 Edge 保持在前台并确认 Skydive 输入框可用',
+  'draft_changed': 'Skydive 输入框内容发生变化，请核对草稿',
+  'finished_unverified': 'Skydive 已结束，请在 Edge 核对页面结果',
+  'expected_already_present': '预期文字已在窗口中，未派发',
+  'app_not_open': '请先打开 Edge',
+  'multiple_instances': '请仅保留一个可见的 Edge 窗口',
+  'window_unavailable': '请恢复目标窗口',
   'history_write_failed': '执行记录写入失败',
   'timeout': '等待窗口回执超时',
   'draft_present': 'Skydive 中有未发送的草稿',
@@ -251,7 +263,12 @@ class _HomeState extends State<Home> {
   List<RowData> get rows => (h['rows'] as List? ?? []).cast<RowData>();
   List<RowData> get queue => (h['queue'] as List? ?? []).cast<RowData>();
   bool attention(RowData r) =>
-      ['unverified', 'interrupted', 'cancelled'].contains(r['state']) ||
+      [
+        'review',
+        'unverified',
+        'interrupted',
+        'cancelled',
+      ].contains(r['state']) ||
       ['missing', 'failed'].contains(r['recording']) ||
       ['changed', 'failed'].contains(r['toolState']) ||
       (r['events'] as List? ?? []).any((e) => e['step']?['state'] == 'failed');
@@ -377,6 +394,25 @@ class _HomeState extends State<Home> {
 
   Future<void> compose() async {
     String prompt = '';
+    final supported = (h['desktopApps'] as List?)?.contains('msedge') == true;
+    bool desktop = false;
+    String expected = '';
+    String? issue() {
+      if (!desktop) return promptError(prompt);
+      if (prompt.trim().isEmpty || prompt.length > 700) return '请输入 1–700 个字符。';
+      if (expected.length > 160 ||
+          (expected.isNotEmpty && expected.trim().isEmpty)) {
+        return '预期文字应为 1–160 个字符或留空。';
+      }
+      if (RegExp(
+        r'[\p{Cc}\p{Cf}]',
+        unicode: true,
+      ).hasMatch(prompt + expected)) {
+        return '请使用单行文字，不含控制字符。';
+      }
+      return null;
+    }
+
     bool record = false;
     bool sending = false;
     String? rejection;
@@ -388,15 +424,42 @@ class _HomeState extends State<Home> {
           canPop: !sending,
           child: AlertDialog(
             scrollable: true,
-            title: const Text('新建文字任务'),
+            title: const Text('新建任务', key: ValueKey('composeTitle')),
             content: SizedBox(
               width: 480,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (supported) ...[
+                    SegmentedButton<bool>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: false,
+                          icon: Icon(Icons.chat_bubble_outline),
+                          label: Text('文字问答'),
+                        ),
+                        ButtonSegment(
+                          value: true,
+                          icon: Icon(Icons.desktop_windows_outlined),
+                          label: Text('桌面执行'),
+                        ),
+                      ],
+                      selected: {desktop},
+                      onSelectionChanged: sending
+                          ? null
+                          : (v) => update(() {
+                              desktop = v.single;
+                              rejection = null;
+                            }),
+                    ),
+                    gap(14),
+                  ],
                   Text(
-                    'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
+                    desktop
+                        ? 'Skydive 将操作已打开的 Edge 窗口。请在场核对，收起敏感页面，留出键鼠。遇到登录请接手。桌面任务不录像。'
+                        : 'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
                     style: type(13, color: muted),
                   ),
                   gap(16),
@@ -409,24 +472,38 @@ class _HomeState extends State<Home> {
                     }),
                     minLines: 3,
                     maxLines: 5,
-                    maxLength: 500,
+                    maxLength: desktop ? 700 : 500,
                     decoration: InputDecoration(
-                      hintText: '输入问题或需要处理的文字…',
-                      errorText: prompt.isEmpty ? null : promptError(prompt),
+                      hintText: desktop
+                          ? '例如，在 Edge 新标签页打开项目主页，停在 README'
+                          : '输入问题或需要处理的文字…',
+                      errorText: prompt.isEmpty ? null : issue(),
                       errorMaxLines: 2,
                     ),
                   ),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: txt(
-                      h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+                  if (desktop)
+                    TextFormField(
+                      initialValue: expected,
+                      readOnly: sending,
+                      maxLength: 160,
+                      onChanged: (v) => update(() => expected = v),
+                      decoration: const InputDecoration(
+                        labelText: '预期出现的完整文字（选填）',
+                        helperText: '留空时显示「待核对」，不自动判断操作成功',
+                      ),
+                    )
+                  else
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: txt(
+                        h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+                      ),
+                      value: record,
+                      onChanged: !sending && h['recording'] == true
+                          ? (v) => update(() => record = v!)
+                          : null,
                     ),
-                    value: record,
-                    onChanged: !sending && h['recording'] == true
-                        ? (v) => update(() => record = v!)
-                        : null,
-                  ),
                   if (rejection != null)
                     Text(rejection!, style: type(13, color: red)),
                 ],
@@ -438,7 +515,7 @@ class _HomeState extends State<Home> {
                 child: const Text('取消'),
               ),
               FilledButton(
-                onPressed: sending || promptError(prompt) != null
+                onPressed: sending || issue() != null
                     ? null
                     : () async {
                         if (sending) return;
@@ -447,12 +524,18 @@ class _HomeState extends State<Home> {
                           rejection = null;
                         });
                         try {
-                          await widget.client.invoke('submit-ui', {
-                            'action': 'ask',
-                            'id': id,
-                            'prompt': prompt,
-                            if (!record) 'record': false,
-                          });
+                          await widget.client.invoke(
+                            desktop ? 'desktop' : 'submit-ui',
+                            {
+                              'action': desktop ? 'desktop' : 'ask',
+                              if (desktop) 'app': 'msedge',
+                              if (desktop && expected.isNotEmpty)
+                                'expected': expected,
+                              'id': id,
+                              'prompt': prompt,
+                              if (!desktop && !record) 'record': false,
+                            },
+                          );
                           if (ctx.mounted) Navigator.pop(ctx, true);
                         } on DispatchRejected catch (e) {
                           if (ctx.mounted) {
@@ -465,7 +548,13 @@ class _HomeState extends State<Home> {
                           if (ctx.mounted) Navigator.pop(ctx, false);
                         }
                       },
-                child: Text(sending ? '正在提交' : '确认派发'),
+                child: Text(
+                  sending
+                      ? '正在提交'
+                      : desktop
+                      ? '交给 Skydive 执行'
+                      : '确认派发',
+                ),
               ),
             ],
           ),
@@ -713,7 +802,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.3', 11, muted),
+                    txt('Windows   /   v0.3.4', 11, muted),
                   ],
                 ),
               ),
@@ -1113,6 +1202,8 @@ class _HomeState extends State<Home> {
                         child: Icon(
                           r['stepCount'] != null
                               ? Icons.account_tree_outlined
+                              : r['action'] == 'desktop'
+                              ? Icons.desktop_windows_outlined
                               : Icons.chat_bubble_outline,
                           size: 18,
                           color: indigo,
@@ -1126,6 +1217,8 @@ class _HomeState extends State<Home> {
                             txt(
                               r['stepCount'] != null
                                   ? '组合查询  ·  ${r['stepCount']} 步'
+                                  : r['action'] == 'desktop'
+                                  ? '桌面执行  ·  Edge'
                                   : r['tool'] ?? '文字任务',
                               14,
                               ink,
@@ -1226,7 +1319,22 @@ class _HomeState extends State<Home> {
                   muted,
                 ),
                 gap(18),
-                if (answer != null) ...[
+                if (r['reason'] == 'draft_cleaned' ||
+                    r['reason'] == 'draft_recovered') ...[
+                  Text(
+                    r['reason'] == 'draft_cleaned'
+                        ? '输入框自检通过。已写入测试标记，发送前取消并核对输入框为空。'
+                        : '已清理匹配的旧指令，未发送任务。',
+                  ),
+                  gap(15),
+                ] else if (r['action'] == 'desktop') ...[
+                  Text(
+                    r['state'] == 'verified'
+                        ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
+                        : '目标窗口为 Microsoft Edge。桌面任务不录屏。',
+                  ),
+                  gap(15),
+                ] else if (answer != null) ...[
                   SelectableText(answer, style: type(15)),
                   gap(15),
                 ] else if (r['state'] == 'verified') ...[
@@ -1235,7 +1343,12 @@ class _HomeState extends State<Home> {
                 ],
                 if (r['submitted'] == false && r['state'] != 'verified')
                   Text('未派发到 Skydive', style: type(13, color: muted)),
-                if (r['reason'] != null && r['reason'] != 'verified')
+                if (r['reason'] != null &&
+                    ![
+                      'verified',
+                      'draft_cleaned',
+                      'draft_recovered',
+                    ].contains(r['reason']))
                   Text(
                     failures[r['reason']] ?? r['reason'],
                     style: type(14, color: warm),

@@ -34,6 +34,107 @@ async function setup(t,{initial='running',...options}={}){
  return {s,req,emit,lines,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
   pass:(n,code=123456)=>{emit('MATCH '+n+' '+code);emit('PASS '+n+' 222 verified 100 True True True True False');}};
 }
+test('composer probe has a fixed command and never counts as a submitted task',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={id:'selftest',action:'desktop',app:'msedge',probe:'draft'};
+ await req('/desktop',job,403,false);
+ await req('/desktop',{...job,prompt:'anything'},400);
+ await req('/tasks',job,400);
+ await req('/desktop',job,202);
+ assert.deepEqual(lines,['edge probe -']);
+ emit('PASS 1 222 draft_cleaned 800 False False False True False');
+ const receipt=await req('/tasks/selftest');
+ assert.equal(receipt.verified,true);assert.equal(receipt.submitted,false);
+ assert.equal(receipt.source,'composer');
+ assert.equal((await req('/health')).state,'ready');
+});
+test('only a control client can recover a known draft, and recovery never submits',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={id:'restore',action:'desktop',app:'msedge',prompt:'本地测试草稿',probe:'recover'};
+ await req('/desktop',job,403,false);
+ await req('/tasks',job,400);
+ for(const patch of [{prompt:''},{expected:'ok'},{app:'other'},{probe:'discard'}]){
+   await req('/desktop',{...job,...patch},400);
+ }
+ await req('/desktop',job,202);
+ assert.deepEqual(lines,['edge '+Buffer.from(job.prompt).toString('base64')+' recover']);
+ emit('PASS 1 222 draft_recovered 400 False False False True False');
+ const receipt=await req('/tasks/restore');
+ assert.equal(receipt.verified,true);
+ assert.equal(receipt.attempted,false);
+ assert.equal(receipt.submitted,false);
+ assert.equal(receipt.source,'composer');
+ assert.equal(JSON.stringify(receipt).includes(job.prompt),false);
+ assert.equal((await req('/health')).state,'ready');
+});
+test('a submitted task receipt cannot stand in for cleanup',async t=>{
+ const {req,emit}=await setup(t);
+ await req('/desktop',{id:'badreceipt',action:'desktop',app:'msedge',probe:'draft'},202);
+ emit('FAIL 1 222 finished_unverified 400 True True True False False');
+ const receipt=await req('/tasks/badreceipt');
+ assert.equal(receipt.state,'unverified');
+ assert.equal(receipt.verified,false);
+ assert.equal((await req('/health')).state,'paused');
+});
+test('draft mismatch pauses dispatch and does not cause a resend',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={id:'mismatch',action:'desktop',app:'msedge',prompt:'测试',probe:'recover'};
+ await req('/desktop',job,202);
+ emit('FAIL 1 222 draft_mismatch 400 False False False False False');
+ const receipt=await req('/desktop',job);
+ assert.equal(receipt.verified,false);
+ assert.equal(receipt.submitted,false);
+ assert.equal((await req('/health')).state,'paused');
+ assert.equal(lines.length,1);
+});
+test('Edge requires control credentials, validates the target and excludes ordinary tasks',async t=>{
+ const {req,lines,submit,pass}=await setup(t);
+ const job={action:'desktop',id:'edge1',app:'msedge',prompt:'打开项目主页'};
+ await req('/desktop',job,403,false);
+ await req('/tasks',job,400);
+ for(const patch of [{app:'cmd'},{prompt:'a\nb'},{expected:''},{expected:'a'.repeat(161)},{prompt:'x'.repeat(701)},{record:false},{steps:[]},{id:'\n'},{action:'ask'}]){
+   await req('/desktop',{...job,...patch},400);
+ }
+ assert.equal(lines.length,0);
+ await submit('regular');
+ assert.equal((await req('/desktop',job,409)).error,'desktop_busy');
+ pass(1);
+ await req('/desktop',job,202);
+ assert.equal(lines[1],'edge '+Buffer.from(job.prompt).toString('base64')+' -');
+ assert.equal((await submit('other',123456,409)).error,'desktop_busy');
+ assert.equal((await req('/desktop',job)).state,'running');
+ await req('/desktop',{...job,expected:'Hi'},409);
+ assert.equal(lines.length,2);
+});
+test('one UAC across two Edge runs; observed completion is distinct from a match',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={action:'desktop',id:'edge2',app:'msedge',prompt:'打开项目主页'};
+ await req('/desktop',job,202);
+ emit('FAIL 1 222 finished_unverified 100 True True True False False');
+ const review=await req('/tasks/edge2');
+ assert.equal(review.state,'review');assert.equal(review.verified,false);
+ assert.equal(review.recording,'off');
+ assert.equal((await req('/health')).state,'ready');
+ await req('/desktop',{...job,id:'edge3',expected:'项目名称'},202);
+ emit('PASS 2 222 verified 103 True True True True False');
+ const checked=await req('/tasks/edge3');
+ assert.equal(checked.verified,true);assert.equal(checked.source,'window_text');
+ assert.equal((await req('/health')).requests,1);
+ assert.equal(lines.length,2);
+ const dashboard=await req('/dashboard');
+ assert.deepEqual(dashboard.desktopApps,['msedge']);
+ assert.equal(dashboard.rows[1].state,'review');
+ assert.ok(!JSON.stringify(dashboard).includes(job.prompt));
+});
+test('missing Edge receipt pauses instead of replaying',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={action:'desktop',id:'edge4',app:'msedge',prompt:'打开项目主页',expected:'项目名称'};
+ await req('/desktop',job,202);
+ emit('FAIL 1 222 finished_unverified 100 True True True False False');
+ assert.equal((await req('/desktop',job)).state,'unverified');
+ assert.equal((await req('/health')).state,'paused');
+ assert.equal(lines.length,1);
+});
 test('desktop requires a recent session heartbeat and never auto-resumes a manual pause',async t=>{
  const {req,emit,submit,lines}=await setup(t,{initial:null});
  const initial=await req('/health');

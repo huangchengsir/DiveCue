@@ -11,6 +11,19 @@ import {workflow,executeSteps} from './workflow.mjs';
 export const path=fileURLToPath(new URL('RelayCheck.exe',binaries));
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const integer = (v,min,max) => Number.isInteger(v) && v>=min && v<=max;
+// Only the control-authenticated route can produce a desktop command.
+function edgeSpec(o){
+  if(o?.action==='desktop'&&o.app==='msedge'&&o.probe==='draft'&&typeof o.id==='string'&&/^[a-zA-Z0-9_-]{1,40}$/.test(o.id)&&
+    Object.keys(o).sort().join(',')==='action,app,id,probe')return ['edge probe -',undefined];
+  if(!o || typeof o.id!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(o.id) ||
+     o.action!=='desktop'||o.app!=='msedge'||
+     !['action,app,id,prompt','action,app,expected,id,prompt','action,app,id,probe,prompt'].includes(Object.keys(o).sort().join(',')))return;
+  const clean=(v,n)=>typeof v==='string' && v.isWellFormed() && v.trim() && v.length<=n && !/[\p{Cc}\p{Cf}]/u.test(v);
+  if(!clean(o.prompt,700) || (o.expected!==undefined&&!clean(o.expected,160)))return;
+  const encode=s=>Buffer.from(s).toString('base64');
+  if(Object.hasOwn(o,'probe'))return o.probe==='recover'?['edge '+encode(o.prompt)+' recover',undefined]:undefined;
+  return ['edge '+encode(o.prompt)+' '+(o.expected?encode(o.expected):'-'),undefined];
+}
 function taskSpec(o) {
   if (!o || typeof o!=='object' || !/^[a-zA-Z0-9_-]{1,40}$/.test(typeof o.id==='string'?o.id:'')) return;
   const keys=Object.keys(o).sort().join(',');
@@ -212,6 +225,27 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(!active || Number(n)!==active.round || Number(pid)!==workerPid)return abort('correlation_failed');
     presence();
     const r=active.result;
+    if(r.action==='desktop'){
+      if(active.probe && event==='PASS' && reason===(active.probe==='draft'?'draft_cleaned':'draft_recovered') && /^\d+$/.test(elapsed) &&
+         [attempted,submitted,working,stop].every(v=>v==='False') && verified==='True'){
+        Object.assign(r,{state:'verified',bridgeState:reason,source:'composer',verified:true,
+          workerPid,elapsedMs:Number(elapsed),attempted:false,submitted:false,working:false,stopSent:false,recording:'off'});
+        notify(r);active=null;
+        if(draining)return abort('tray_exit');
+        return dispatch();
+      }
+      const observed=!active.probe&&attempted==='True'&&submitted==='True'&&working==='True'&&stop==='False'&&/^\d+$/.test(elapsed);
+      const matched=observed&&active.check&&event==='PASS'&&reason==='verified'&&verified==='True';
+      const review=observed&&!active.check&&event==='FAIL'&&reason==='finished_unverified'&&verified==='False';
+      Object.assign(r,{state:matched?'verified':review?'review':'unverified',bridgeState:reason,
+        workerPid,elapsedMs:Number(elapsed),attempted:attempted==='True',submitted:submitted==='True',
+        working:working==='True',verified:matched,stopSent:stop==='True',recording:'off'});
+      if(matched)r.source='window_text';
+      notify(r);active=null;
+      if(draining)return abort('tray_exit');
+      if(!matched&&!review){paused=true;if(!storageError)failure=reason;cancelQueue();return;}
+      return dispatch();
+    }
     const ok=event==='PASS' && reason==='verified' && r.clicked && (!r.tool||r.toolState==='ok') && [attempted,submitted,working,verified].every(v=>v==='True') && stop==='False' && /^\d+$/.test(elapsed);
     Object.assign(r,{state:ok?'verified':'unverified',bridgeState:reason,workerPid,elapsedMs:Number(elapsed),
       attempted:attempted==='True',submitted:submitted==='True',working:working==='True',verified:ok,stopSent:stop==='True'});
@@ -287,19 +321,20 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     const denied=authorize(req);
     if(denied)return reply(denied);
     if(req.method==='GET' && req.url==='/health')return reply(200,health());
-    if(controlKey && (req.url==='/dashboard'||req.url==='/control')){
+    const edge=controlKey && req.url==='/desktop';
+    if(controlKey && (req.url==='/dashboard'||req.url==='/control'||edge)){
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),desktopApps:['msedge'],queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
-      if(req.method!=='POST'||req.url!=='/control')return reply(405);
+      if(req.method!=='POST'||(!edge&&req.url!=='/control'))return reply(405);
     }
     if(req.method==='GET' && /^\/tasks\/[\w-]{1,40}$/.test(req.url)){
       const j=tasks.get(req.url.slice(7));return reply(j?200:404,j?.result);
     }
-    if(req.method!=='POST'||(req.url!=='/tasks'&&!(controlKey&&req.url==='/control')))return reply(404);
+    if(req.method!=='POST'||(req.url!=='/tasks'&&!edge&&!(controlKey&&req.url==='/control')))return reply(404);
     if(!/^application\/json(?:;\s*charset=utf-8)?$/i.test(req.headers['content-type']??''))return reply(415);
     if(!integer(Number(req.headers['content-length']),1,4096))return reply(413);
     let o;
@@ -310,10 +345,13 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       if(!o||typeof o.action!=='string')return reply(400);
       return reply(control(o.action,o.id,o.recordId),health());
     }
+    if(edge)return submit(o,reply,'桌面',true);
     const source=req.headers['x-relay-client'];
     submit(o,reply,source==='mcp'?'MCP':source==='ui'?'控制台':'HTTP');
   });
-  function submit(o,reply,channel='WebSocket'){
+  function submit(o,reply,channel='WebSocket',edge=false){
+    const edgeCommand=edge && edgeSpec(o);
+    if(edge&&!edgeCommand)return reply(400,{error:'invalid_task'});
     let confirmed;
     if(channel==='控制台' && o?.toolRevision!==undefined){
       confirmed=o.toolRevision;
@@ -334,7 +372,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
         if(!Array.isArray(confirmedSteps)||confirmedSteps.length!==steps.length)return reply(400);
       }
     }
-    const spec=taskSpec(o);
+    const spec=edgeCommand||taskSpec(o);
     if(!spec)return reply(400);
     const old=tasks.get(o.id);
     if(old)return old.line===spec[0] && old.noVideo===noVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
@@ -343,6 +381,8 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(storageError)return reply(503,{error:'history_write_failed'});
     const issue=presence();
     if(issue||paused)return reply(503,{error:issue??'paused'});
+    // Never let delayed work take over a browser after its context changes.
+    if((edge&&(active||queue.length))||active?.result.action==='desktop')return reply(409,{error:'desktop_busy'});
     if(queue.length>=24)return reply(429,{error:'queue_full'});
     const version=o.tool?revision(o.tool):null;
     if(o.tool&&!version)return reply(422,{error:'tool_unavailable'});
@@ -352,10 +392,11 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(confirmedSteps?.some((v,i)=>v!==versions[i]))return reply(409,{error:'tool_changed'});
     if(tasks.size>=256){
       for(const [id,item] of tasks){
-        if(['verified','cancelled','unverified'].includes(item.result.state)){tasks.delete(id);break;}
+        if(['verified','review','cancelled','unverified'].includes(item.result.state)){tasks.delete(id);break;}
       }
     }
     const j={noVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
+    if(edge){j.check=!!o.expected;j.probe=o.probe;j.result.app='msedge';delete j.result.clicked;}
     if(spec[1]===null)j.token=randomBytes(12).toString('hex');
     if(steps){j.steps=steps;j.versions=versions;j.result.steps=[];j.result.stepCount=steps.length;}
     if(o.tool){j.result.tool=o.tool;j.version=version;}

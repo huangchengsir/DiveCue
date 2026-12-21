@@ -34,7 +34,7 @@ const paths={moon:'M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14Z',search:'M18 10a7.5 7.
 function icon(k){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[k]+'"/></svg>'}
 function btn(k,label,p='',c='btn'){return '<button class="'+c+'" data-do="'+k+'">'+(p?icon(p):'')+label+'</button>'}
 function esc(v){return String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
-const names={ask:'文字任务',fill:'填写数字',add:'加法计算',brief:'工作简报',write:'单词翻译'},states={verified:'已核验',unverified:'未核验',queued:'已排队',running:'执行中',cancelled:'已取消',interrupted:'服务中断',tool:'调用接口'};
+const names={desktop:'桌面执行 · Edge',ask:'文字任务',fill:'填写数字',add:'加法计算',brief:'工作简报',write:'单词翻译'},states={review:'待核对',verified:'已核验',unverified:'未核验',queued:'已排队',running:'执行中',cancelled:'已取消',interrupted:'服务中断',tool:'调用接口'};
 const fmt=(n)=>new Date(n).toLocaleTimeString('zh-CN',{hour12:false}),day=n=>new Date(n).toLocaleDateString('zh-CN',{month:'long',day:'numeric',year:'numeric'});
 const seconds=t=>String(Math.floor((t||0)/60)).padStart(2,'0')+':'+String(Math.floor((t||0)%60)).padStart(2,'0');
 let current=0,filter=0,query='',mode='records',protocol=0;
@@ -52,10 +52,14 @@ if(key==='api')return api();if(key==='tools')return tools();
 el.innerHTML='<div class="board"><aside><div class="filters"><label class="search">'+icon('search')+'<input id="search" placeholder="搜索编号、工具或步骤" aria-label="搜索任务"><kbd>/</kbd></label><div class="row">'+['全部','有录像','需处理'].map((v,i)=>btn('f'+i,v,'',filter===i?'on':'')).join('')+'</div></div><div id="list"></div><div class="asidefoot row">'+icon('lock')+'仅保存在本机 · '+rows.length+' 条记录</div></aside><article id="detail"></article></div>';
 $('#search').value=query;$('#search').oninput=e=>{query=e.target.value;list()};list()}
 const title=r=>r.title||(r.stepCount?'组合查询 · '+r.stepCount+' 步':r.tool?'查询 '+r.tool:names[r.action])+' · '+r.id;
-const needsAttention=r=>r.events?.some(e=>e.step?.state==='failed')||['interrupted','unverified','cancelled'].includes(r.state)||['failed','missing'].includes(r.recording)||['changed','failed'].includes(r.toolState);
+const needsAttention=r=>r.events?.some(e=>e.step?.state==='failed')||['review','interrupted','unverified','cancelled'].includes(r.state)||['failed','missing'].includes(r.recording)||['changed','failed'].includes(r.toolState);
 const outcomes={ok:'查询成功',failed:'查询失败',changed:'配置已变更'};
 const eventTitle=e=>e.step?e.step.name+' / '+e.step.tool+' · '+(e.step.state==='skipped'?'已跳过':outcomes[e.step.state])+' · '+e.step.elapsedMs+' ms'+(e.step.error?' · '+e.step.error:''):e.state==='tool'&&e.outcome?outcomes[e.outcome]:states[e.state];
 function summary(r){
+if(r.reason==='draft_cleaned')return '已写入测试标记，发送前取消并核对输入框为空。';
+if(r.reason==='draft_recovered')return '已清理匹配的旧指令，未发送任务。';
+if(r.state==='review')return 'Skydive 已结束，请核对浏览器中的实际结果。';
+if(r.action==='desktop'&&r.state==='verified')return 'Edge 窗口中新出现了预期文字，具体操作结果请在网站内核对。';
 const reason={tray_exit:'中转正在退出。',invalid_argument:'前序结果无法作为下一个查询的参数。',no_data:'没有查询到可用字段。',tool_changed:'查询配置已更改或删除。请重新核对接口后再提交。',tool_failed:'接口未返回可用字段。请先在调试器核对状态码和返回路径。',history_write_failed:'执行记录写入失败，请检查存储空间和目录权限。',draft_present:'Skydive 输入框有草稿，请先保存。',timeout:'等待回执超时。请先核对官方客户端的执行结果。',composer_not_open:'请先打开 Skydive 文字面板。',relay_closed:'中转已关闭。',worker_exit:'工作进程已退出。'}[r.reason];
 const sent=r.submitted===false?'未向 Skydive 发送。':r.submitted===true?'已发给 Skydive，请勿重复提交。':'是否已发送尚不明确，请先核对。';
 if(r.answer)return r.answer;

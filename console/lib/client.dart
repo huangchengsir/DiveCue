@@ -16,8 +16,9 @@ class DispatchRejected implements Exception {
 
 Exception relayError(String cmd, String stderr) {
   final code = stderr.trim();
-  if (cmd == 'submit-ui') {
+  if (cmd == 'submit-ui' || cmd == 'desktop') {
     final reason = switch (code) {
+      'RELAY_ERROR http_409 desktop_busy' => '当前有任务正在执行，请等待桌面空闲后再提交。',
       'RELAY_ERROR http_429 queue_full' => '等待队列已满，请等队列腾出位置后再提交。',
       'RELAY_ERROR http_503 skydive_missing' => '未检测到 Skydive，请先打开官方客户端。',
       'RELAY_ERROR http_503 skydive_unknown' => '暂时无法确认 Skydive 进程，请检查运行诊断。',

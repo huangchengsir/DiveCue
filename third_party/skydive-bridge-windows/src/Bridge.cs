@@ -23,6 +23,8 @@ namespace SkydiveBridge
         internal string App, Task, Expected;
         internal int Timeout;
         internal bool Demo;
+        internal bool Probe;
+        internal bool Recover;
 
         internal bool Valid()
         {
@@ -55,6 +57,17 @@ namespace SkydiveBridge
                         report.state = composer.Read().State();
                         bool available = report.state == "ready" || report.state == "collapsed";
                         if (job == null) report.ready = available;
+                        else if(job.Recover){
+                            if(report.state!="draft_present")throw new BridgeError("draft_unavailable");
+                            composer.RecoverKnownDraft("Work only in the open msedge window. "+job.Task);
+                            report.state="draft_recovered";
+                            report.verified=true;
+                        }
+                        else if(job.Probe && available){
+                            composer.ProbeCleanup(cancel,report);
+                            report.state="draft_cleaned";
+                            report.verified=true;
+                        }
                         else if (available) Run(ui, composer, job, cancel, report);
                     }
                     finally { gate.ReleaseMutex(); }
@@ -85,12 +98,13 @@ namespace SkydiveBridge
                     target = Desktop.Window(job.App, out pid);
                     prompt = "Work only in the open " + job.App + " window. " + job.Task;
                 }
-                if (job.Demo) Desktop.CheckWindow(target, pid);
+                // Edge may be in the background. Let Skydive select the requested tab.
+                if (job.Demo || job.App=="msedge") Desktop.CheckWindow(target, pid);
                 else Desktop.Activate(target, pid);
                 Func<bool> matches = () => job.Demo ? fixture.Verified :
                     job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");
-                composer.Submit(prompt, cancel, report);
+                composer.Submit(prompt, cancel, report, job.App=="msedge");
                 var timer = Stopwatch.StartNew();
                 int idle = 0;
                 while (timer.Elapsed.TotalSeconds < job.Timeout && !cancel.WaitOne(180))
