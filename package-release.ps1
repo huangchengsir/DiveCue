@@ -18,7 +18,7 @@ foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico',
 foreach($name in 'relay.mjs','workflow.mjs','tray.mjs','history.mjs','history.html','mcp.mjs'){
     Copy-Item -LiteralPath (Join-Path "$PSScriptRoot\relay" $name) -Destination $app.FullName
 }
-foreach($name in 'package.json','package-lock.json','README.md','Invoke-Relay.ps1','THIRD_PARTY.md','SECURITY.md'){
+foreach($name in 'package.json','package-lock.json','README.md','LICENSE','Invoke-Relay.ps1','THIRD_PARTY.md','SECURITY.md'){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $app.FullName
 }
 $readmeAssets=New-Item -ItemType Directory -Path (Join-Path $app.FullName 'console')
@@ -43,7 +43,7 @@ $check=New-Item -ItemType Directory -Path (Join-Path $build.FullName 'relocated 
 & tar.exe -xf $zip -C $check.FullName
 Push-Location (Join-Path $check.FullName $folder)
 try{
-    foreach($required in 'DiveCue.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','docs\media\overview.png','docs\media\debug.png','docs\media\flow.png','docs\media\workflow.gif','ready.ico','busy.ico','error.ico','paused.ico'){
+    foreach($required in 'LICENSE','BRIDGE-LICENSE.txt','DiveCue.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','docs\media\overview.png','docs\media\debug.png','docs\media\flow.png','docs\media\workflow.gif','ready.ico','busy.ico','error.ico','paused.ico'){
         if(!(Test-Path -LiteralPath $required)){throw "Missing desktop component: $required"}
     }
     & .\node.exe --check .\tray.mjs

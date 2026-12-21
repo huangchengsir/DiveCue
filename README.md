@@ -14,7 +14,8 @@
   <a href="#界面预览">界面预览</a> ·
   <a href="#任务编排">任务编排</a> ·
   <a href="#接入方式">接入方式</a> ·
-  <a href="#构建和验证">源码构建</a>
+  <a href="#构建和验证">源码构建</a> ·
+  <a href="LICENSE">MIT License</a>
 </p>
 
 ![DiveCue 演示，从调试订单接口、串联物流查询到查看 Skydive 回执](docs/media/workflow.gif)
@@ -343,4 +344,8 @@ v0.2.1 曾在本机用模拟物流接口验证官方 Skydive 连续执行两条�
 | `scripts/`、`test/` | 构建辅助脚本及隔离测试 |
 | `third_party/` | Windows 桥接源码子集和原许可证 |
 
-安全注意事项见 [SECURITY.md](SECURITY.md)，第三方说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+安全注意事项见 [SECURITY.md](SECURITY.md)。
+
+## 许可证
+
+DiveCue 采用 [MIT License](LICENSE)。第三方组件保留各自的许可证和版权声明，详见 [THIRD_PARTY.md](THIRD_PARTY.md)。
