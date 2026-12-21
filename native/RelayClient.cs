@@ -86,14 +86,13 @@ internal static class RelayClient {
     [STAThread]
     static void Main(string[] args){
         try{
-            if(new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
-                throw new Exception("请使用普通用户启动中转。");
+            bool start;
+            if(!StandardLaunch.Route(args,out start))return;
             var dir=AppDomain.CurrentDomain.BaseDirectory;
-            if(args.Length==0){
+            if(!start){
                 Process.Start(new ProcessStartInfo(Path.Combine(dir,"RelayConsole.exe")){UseShellExecute=false,WorkingDirectory=dir});
                 return;
             }
-            if(args.Length!=1||args[0]!="--start")return;
             Mutex current;
             if(Mutex.TryOpenExisting(@"Local\SkydiveRelay.Tray",out current)){
                 current.Dispose();

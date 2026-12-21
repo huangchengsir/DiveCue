@@ -38,6 +38,8 @@
 2. **启动服务。** 确认 Skydive 输入框没有草稿，点击「启动服务」，核对 `RelayCheck.exe` 路径后确认 UAC。同一工作进程可以连续执行多条任务，重启服务时需再次确认。
 3. **发送第一条任务。** 在「概览」中点击「新建任务」，输入文字并确认派发。保持桌面解锁，暂时留出键鼠，在「执行记录」里查看结果。
 
+如果旧版弹出「请使用普通用户启动中转」，请检查 `DiveCue.exe` 和 `SkydiveRelay.exe` 的「属性 → 兼容性」，取消「以管理员身份运行此程序」，再从文件资源管理器双击打开。新版启动器检测到管理员权限时会尝试以当前用户的普通权限重新启动一次。若系统策略阻止降权，启动器会停止并提示原因。仅在主动启动服务时确认 `RelayCheck.exe` 的 UAC 请求。
+
 也可以在便携包目录打开 PowerShell，运行下面的命令。第一行只检查服务，第二行会向 Skydive 提交真实任务并等待回答。
 
 ```powershell
@@ -321,6 +323,7 @@ npm.cmd ci --ignore-scripts
 ```powershell
 npm.cmd test
 npm.cmd run verify
+.\scripts\test-launcher.ps1
 .\scripts\test-queries.ps1
 .\scripts\test-video.ps1
 Push-Location console

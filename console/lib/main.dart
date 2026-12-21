@@ -713,7 +713,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.2', 11, muted),
+                    txt('Windows   /   v0.3.3', 11, muted),
                   ],
                 ),
               ),

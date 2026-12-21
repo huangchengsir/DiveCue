@@ -21,6 +21,9 @@ jobs:
       - name: Compile Windows helpers
         shell: pwsh
         run: ./build.ps1 -SkipConsole
+      - name: Check standard-user launcher and session identity
+        shell: pwsh
+        run: ./scripts/test-launcher.ps1
       - name: Exercise query helpers with local fixtures
         shell: pwsh
         run: ./scripts/test-queries.ps1
