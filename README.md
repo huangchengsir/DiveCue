@@ -1,64 +1,105 @@
-# <img src="console/brand.png" width="38" alt=""> DiveCue
+<p align="center">
+  <img src="console/brand.png" width="76" alt="">
+</p>
 
-**让脚本和 AI 调用 Skydive，按任务编号取回结果。**
+<h1 align="center">DiveCue</h1>
 
-Send a task to Skydive from HTTP, WebSocket or MCP. Get a result, a timeline and an optional recording.
+<p align="center">
+  <strong>Call Skydive from your code.</strong><br>
+  通过 HTTP、WebSocket 或 MCP 派发任务，按编号取回回答。
+</p>
 
-DiveCue 是 Windows 上的非官方本地中转工具。你可以在 Flutter 控制台调试接口，把几个只读查询串成任务，再从脚本或 AI 客户端发起执行。应用按编号返回结果，保留步骤耗时和执行状态。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#任务编排">任务编排</a> ·
+  <a href="#接入方式">接入方式</a> ·
+  <a href="#构建和验证">源码构建</a>
+</p>
 
-| 你想做什么 | 入口 |
-| --- | --- |
-| 在界面里试跑 | 打开 `DiveCue.exe`，选择「接口与编排」 |
-| 程序提交任务 | HTTP `POST /tasks`，WebSocket `/ws` |
-| 让 AI 调用桌面 | MCP `relay_submit`、`relay_get`、`relay_health` |
-| 查一次执行的结果 | 在「执行记录」查看回执和已录制的任务面板 |
+![DiveCue 演示，从调试订单接口、串联物流查询到查看 Skydive 回执](docs/media/workflow.gif)
 
-仅限本机可信调用端。桌面执行需要已登录且可交互的 Skydive，运行时会使用前台键鼠。远程桌面环境可能受图形捕获限制。请先收起敏感内容。
+<p align="center">
+  <em>演示用模拟订单 A1024 查询物流，再生成一句预计送达时间的回复。</em>
+</p>
 
-HTTP、WebSocket、MCP 均通过本机官方 Skydive 回执验证。v0.2.1 使用模拟物流接口实测 WebSocket 先执行、MCP 排队后自动接续，两条回答和录像均已核对存档，期间没有额外 UAC。该样例不覆盖其他设备、真实业务系统或长时间运行。
+**DiveCue 是 Windows x64 上的非官方 Skydive 本地中转工具。** 让脚本或 AI 客户端提交文字任务，桌面端依次执行。每个任务都有独立编号，可查询进度、复制回答，也可回放任务面板。
 
-在普通权限的 Windows 交互桌面运行。启动时由用户确认一次 RelayCheck.exe 的 UAC，同一工作进程持续串行处理 HTTP 任务，空闲时只留托盘图标。重启服务需再次确认。没有累计三条上限，不注册系统服务。登录自启默认关闭，可在控制台为当前用户单独开启。
+客服收到“我的包裹什么时候到？”时，只需提供订单号。DiveCue 先查出运单号，用它查询物流，再请 Skydive 根据返回字段拟一条回复。你可以在 Flutter 控制台调通这套流程，再交给程序调用。
 
-[构建源码](#构建和验证) · [接入 MCP](#ai-客户端与-mcp) · [WebSocket](#websocket)
+> [!IMPORTANT]
+> 需要已登录、可交互的官方 Skydive。它会使用在线服务和前台键鼠，执行前请收起敏感窗口。DiveCue 仅监听本机回环地址，请只接入可信程序。远程桌面环境可能受图形捕获限制。
 
-## Windows x64 便携包
+## 快速开始
 
-将整个 DiveCue-win-x64.zip 解压到自己管理的本机目录。用普通用户打开 `DiveCue.exe` 进入控制台。保留的 `SkydiveRelay.exe` 兼容原有启动脚本与自启项。确认官方 Skydive 已就绪，点「启动服务」并确认本次 UAC。发行包自带 Node、JS 依赖和编码器，依赖 Windows .NET Framework 4.x 与 Media Foundation。无须安装 Visual Studio。此测试包未签名。
+1. **打开控制台。** 解压完整的 `DiveCue-win-x64.zip`，以普通用户身份打开 `DiveCue.exe`。只有源码时，先按[构建说明](#构建和验证)生成程序。
+2. **启动服务。** 确认 Skydive 输入框没有草稿，点击「启动服务」，核对 `RelayCheck.exe` 路径后确认 UAC。同一工作进程可以连续执行多条任务，重启服务时需再次确认。
+3. **发送第一条任务。** 在「概览」中点击「新建任务」，输入文字并确认派发。保持桌面解锁，暂时留出键鼠，在「执行记录」里查看结果。
 
-单独打开 RelayTools.exe 可调试接口，不会启动中转。派发桌面任务之前请先打开托盘程序。命令行在解压目录执行 `./relay.exe health`，MCP 的 command 和 args 分别填包内 node.exe 与 mcp.mjs 的绝对路径。开发源码模式见后文。
+也可以在便携包目录打开 PowerShell，运行下面的命令。第一行只检查服务，第二行会向 Skydive 提交真实任务并等待回答。
 
-## 控制台与托盘
-
-- 左键托盘图标打开控制台，右键查看队列、暂停或恢复派发、打开查询工具、复制连接信息及退出。绿点表示就绪，蓝色播放标记表示执行中，黄色暂停和红色感叹号分别表示暂停、异常。
-- 关闭控制台不会退出托盘。重新打开控制台可查看状态、发起文字任务、置顶或取消排队任务。队列操作按任务编号和记录键校验，仅影响未开始的任务。使用「连接与设置」检查服务、进程和存档，复制 MCP 配置、设置录像及自启或退出服务。
-- 旧服务只支持只读状态。升级请先用旧托盘的退出菜单结束旧版，再打开新版控制台并启动。便携包移动前请先在旧位置关闭自启。
-- 桌面管理命令通过当前用户的独立会话凭据校验。提交任务使用的 Bearer 密钥不能单独访问管理接口。存档短暂占用仅重试文件替换，持续失败保持暂停；修复后点击恢复派发。不会自动重放任务。
-- 记录页可查看最近 200 条记录。当前会话中尚未淘汰的文字回答可从详情中复制。录像仅录制任务面板。
-
-## 用业务接口辅助任务
-
-v0.3.0 起，在 Flutter 控制台打开「接口与编排」，或从托盘进入「接口调试与工具配置」。双击发行包中的 `RelayTools.exe` 可单独打开同一个 Flutter 工作区。切换「接口调试」和「任务编排」会保留本次输入，离开工作区会清空未保存的草稿。动效跟随系统的减少动画设置。调试器本身不启动中转，不需要管理员权限。浏览器中的执行记录页只带离线接口样例。
-
-1. 选择 GET、POST、PUT、PATCH 或 DELETE，填写 HTTPS 地址或本机回环 HTTP 地址。按行填写请求头。请求正文仅在非 GET 请求使用。调试请求会真实发送，可能改变业务数据。不要在 URL 中写入密钥。
-2. 为只读查询设置工具名，例如 orders。URL 示例为 `https://example.com/orders/{value}`，替换为自己的接口。设置测试值 A1024，返回字段填 `data.status`。点击发送，核对状态码、耗时、完整响应及提取出来的值。
-3. 仅可保存成功取得字段的 GET 查询。保存配置后，按名称读取或删除。配置由当前用户的 Windows DPAPI 保护。持有本机访问密钥的程序可以对已保存工具使用其他参数值，请仅配置允许共享的只读查询。
-4. 点击「加入编排」并填写任务说明。启动中转后，收起含有敏感信息的窗口，点击「运行编排」并确认。面板按回执展示步骤与回答，默认本次不录像。
-
-单次查询也可用下面的请求通过 HTTP 或 WebSocket 提交，MCP 的 relay_submit 接受相同的 id、prompt、tool、value。任务执行时，Skydive 需在指定窗口点一次 Query API，读取 Data 后填入回答并点击 Verify。只有在接口返回有效值后才允许提交结果。查询失败不自动重试。
-
-```json
-{"id":"order-01","action":"ask","tool":"orders","value":"A1024","prompt":"查询这笔订单的物流状态，拟一句给客户的回复。"}
+```powershell
+.\relay.exe health
+.\relay.exe ask "请写一句发给客户的物流通知。包裹已发货，预计周三 17 点送达。"
 ```
+
+<details>
+<summary>运行环境、托盘和版本升级</summary>
+
+便携包自带 Node.js、运行依赖和编码器，需要 Windows .NET Framework 4.8 和 Media Foundation。使用便携包无需安装 Visual Studio。当前测试包未签名。
+
+- 关闭控制台后，服务仍在托盘运行。左键打开控制台，右键暂停或恢复派发、复制连接信息、打开工具或退出。登录自启默认关闭。
+- 托盘绿点表示就绪，蓝色播放标记表示执行中，黄色表示暂停，红色感叹号表示异常。
+- 升级前先从旧托盘退出。移动安装目录前先关闭旧位置的自启设置。`SkydiveRelay.exe` 保留给原有启动脚本和自启项。
+- 只想调试接口时，可单独打开 `RelayTools.exe`，无需启动中转或管理员权限。调试请求会真实发送。
+
+</details>
+
+## 界面预览
+
+在控制台查看服务状态、等待队列和最近的任务回执。点击任一记录可查看执行详情。
+
+[![DiveCue 控制台，显示队列、任务来源、耗时和核验状态](docs/media/overview.png)](docs/media/overview.png)
+
+| 接口调试 | 任务编排 |
+| :--- | :--- |
+| [![接口调试，预览 JSON 和提取的 data.code 字段](docs/media/debug.png)](docs/media/debug.png) | [![任务编排，第二步引用第一步的订单查询结果](docs/media/flow.png)](docs/media/flow.png) |
+| 对照请求和 JSON 响应，选择要交给下一步的字段。 | 串联 1–5 个查询，设置执行条件和失败处理。 |
+
+以上截图和动图来自 Flutter 界面测试，使用模拟接口和回执。点击截图可看原图。
+
+## 任务编排
+
+在「接口与编排」中调试两个只读 GET 接口，分别保存为 `orders` 和 `shipping`。在「任务编排」中添加查询，给第一步命名为 `order`，第二步的参数填 `$order`，即可引用第一步提取的运单号。
+
+| 步骤 | 工具 | 参数 | 示例结果 |
+| --- | --- | --- | --- |
+| 1 · `order` | `orders` | `A1024` | `A233` |
+| 2 · `shipping` | `shipping` | `$order` | 运输中，预计周三 17 点送达 |
+| 最终回答 | Skydive | 核对订单与物流状态，用一句话告诉我预计到达时间。 | 订单 A1024 正在运输中，预计周三 17 点送达。 |
+
+点击「运行编排」并确认。编排页会显示每一步的耗时和最终回答。若等待超时，先点「按原编号查询」，避免重复派发。`verified` 表示任务窗口和工作进程回执匹配，回答内容仍需自行核实。
+
+<details>
+<summary>如何调试、保存和更新 GET 查询</summary>
+
+1. 选择 HTTP 方法，填写 HTTPS 地址或本机回环 HTTP 地址。按行填写请求头，不要把密钥写进 URL。调试器支持 GET、POST、PUT、PATCH 和 DELETE，只有成功提取字段的 GET 可以保存为编排工具。
+2. 以 `orders` 为例，将 `https://example.com/orders/{value}` 换成自己的接口地址。输入测试值 `A1024`，返回字段填 `data.code`，点「发送」核对响应内容和字段预览。
+3. 点「保存查询」，再点「加入编排」。配置通过 Windows DPAPI 按当前用户保护。持有本机访问密钥的程序可用其他参数调用保存的工具，只保存允许共享的只读查询。
+4. 切换调试和编排标签会保留输入，离开工作区会清空未保存的草稿。浏览器中的执行记录页只提供离线接口示例。
 
 单次 Query API 模式限一个查询。工具名为 1 至 32 位小写字母、数字、下划线或短横线，以字母开头。value 为 1 至 64 位英文字母、数字、下划线或短横线。仅替换模板中的路径或查询参数，不允许动态主机或重定向。提取的 JSON 标量最长 240 字符。配置中不要保存有副作用的 GET。模型可看到提取值和前台桌面，先关闭含有敏感信息的窗口。
 
 派发前会核对保存的工具版本。无可用配置时返回 422。调试器确认后配置已变更时返回 409。已排队的任务如果在派发前发现工具被替换或删除，会取消并记录 tool_changed 和 submitted=false。已经派发的任务在点击 Query API 时还会再核对一次，版本不同会阻止业务请求。检查历史记录后再决定是否重新提交。相同 ID 的重复请求仍返回原回执。
 
-## 任务编排
+</details>
 
-在调试器选择「任务编排」，从上到下添加 1 至 5 个步骤，每步选择一个已保存的 GET 查询。可引用前序结果，配置执行条件或在查询失败后继续。下例的 orders 返回物流单号，shipping 按物流单号查配送状态，tracking 在状态为运输中时查询预计到达日期。填写最终说明，确认工具顺序后派发。调试器最小化后可从任务栏打开，点「查看结果」复制回答或按原编号刷新。结果来自当前会话，历史索引不存回答正文。
+<details>
+<summary>展开查看请求 JSON、条件执行和失败处理</summary>
 
-HTTP 使用 POST /tasks。WebSocket 将下列对象放入 task.submit 的 task。MCP 的 relay_submit 去掉 action。单个请求上限 4096 字节。steps 与单工具 tool、value 互斥。
+下面的请求增加了第三个工具 `tracking`。只有 `status` 返回「运输中」时才查询预计到达时间，查询失败时仍用已有数据拟稿。使用前需保存示例中的三个查询。
+
+HTTP 直接提交到 `POST /tasks`。WebSocket 将对象放进 `task.submit` 的 `task` 字段。MCP 调用 `relay_submit` 时去掉 `action`。单次请求上限 4096 字节，`steps` 与单工具参数 `tool`、`value` 互斥。
 
 ```json
 {
@@ -72,60 +113,81 @@ HTTP 使用 POST /tasks。WebSocket 将下列对象放入 task.submit 的 task�
 }
 ```
 
-- 步骤名与工具名格式相同。步骤名唯一，$引用只能指向前序步骤。传给下一接口的值仍须满足 value 限制。when 按字符串精确比较，条件未满足会跳过。只将每步选定的标量值作为数据展示给 Skydive。
+- 步骤名与工具名格式相同。步骤名必须唯一，`$步骤名` 只能引用前序步骤。传给下一接口的值仍须满足 value 限制。when 按字符串精确比较，条件未满足会跳过。只将每步选定的标量值作为数据展示给 Skydive。
 - 默认查询失败即停止本任务，不派发桌面操作。可对非必要步骤指定 onError 为 continue。配置版本变化或没有可用数据时始终停止。每次查询最多等待约 15 秒。中转进程在普通权限下串行执行查询，提权进程只接收固定操作类型和随机编号。
 - 查询进度可通过 GET /tasks/{id} 的 steps、WebSocket 的 task.step 及执行时间线查看。记录里有步骤名、工具名、耗时、结果与错误码，请勿将隐私信息写进名称。单接口任务的事件为 task.tool。
 - 当前最后一步为 Skydive 面板内文字回答。核验只验证窗口回执流程。不会自动操作 Excel 或其他软件，也不能保证生成内容准确。尽量选用短字段，滚动区域内的内容可能没有被完整读取。
 
-## 执行记录和录像
+</details>
 
-启动时取得本地存档的独占写入权。其他实例不会恢复或覆盖当前会话。若无法打开存档，服务会在弹出 UAC 前停止启动。运行期间存档写入失败会暂停新派发，健康接口返回 history=error。已执行的任务保留其实际状态，historyError 标记写入异常。检查磁盘和目录权限后在托盘恢复，只有存档重新写入成功才继续处理队列。录像编码失败单独标记 recording=failed，不会重发已完成任务。
+## 接入方式
 
-记录页的「需处理」显示任务取消、中断、未核验、录像失败或文件缺失。服务中断时无法确认是否已发送的任务应先在官方客户端核对。
+三种入口共用同一队列和任务编号。每个新任务使用唯一 ID。请求中断时，请保留原编号查询。
 
-从托盘选择「执行记录与回放」。退出后可直接打开 `%LOCALAPPDATA%\\SkydiveRelay\\history\\index.html`。页面是本地快照，使用刷新查看新记录。可搜索、筛选、查看时间线、播放、变速、全屏和另存 MP4。历史索引只保存最近 200 条任务的元数据，按最近 30 天和 1 GiB 总量保留已登记的录像，优先保留新录像。启动、保存和每小时检查，删除失败时在本次会话内重试。清理录像后仍保留相应元数据，超过 200 条的旧记录及对应录像会轮换。接口去重仍使用独立的 256 条进程内缓存。异常退出或文件被占用可能留下未关联文件。
+| 使用场景 | 提交任务 | 取回结果 |
+| --- | --- | --- |
+| [HTTP](#http) · 本机脚本、服务 | `POST /tasks` | `GET /tasks/{id}` |
+| [WebSocket](#websocket) · 实时展示进度 | `task.submit` | `task.step`、`task.verified` 等事件 |
+| [MCP](#mcp) · AI 客户端 | `relay_submit` | `relay_get` |
 
-编排页默认不录制本次任务。HTTP、WebSocket 和 MCP 可传 `"record":false` 单次关闭，省略则跟随托盘设置。无法由请求强制开启。托盘默认只录制 Relay 自有任务面板，不抓取桌面、麦克风、其他应用或官方 Skydive 聊天。录像为未加密的本地 H.264 MP4，包含可见的问题、返回字段和回答。从托盘取消「录制任务面板」可关闭后续录像。不要把密钥或隐私数据放入任务编号、问题、工具返回值或录像。关闭录制不删除以前的文件。编码失败时仍记录任务元数据。
+### MCP
 
-隔离验证使用 `scripts/test-video.ps1` 启动临时回环接口和离屏窗口，模拟点 Query API、填写、核验，编码视频。该测试不启动 Skydive，也不能替代真实客户端的点击验收。
+打开「连接与设置」中的「MCP · stdio」，点击「复制配置」，将配置粘贴到 AI 客户端。先调用 `relay_health` 检查服务，再用 `relay_submit` 派发任务。建议为派发操作开启人工确认。
 
-## 从源码运行
+适配器通过 `relay.exe` 读取当前用户的本机会话，无需在客户端保存访问密钥，也不会主动启动服务。
 
-1. 打开已设置好的官方 Skydive，保持面板可用、输入框无草稿。关闭敏感窗口。Skydive 会使用前台桌面和在线服务。
-2. 已构建时双击本目录的 `start-tray.cmd` 或源码构建目录 `build/bin/DiveCue.exe`，用普通用户启动。核对 UAC 窗口的可执行文件路径。已有实例时启动器直接返回。
-3. 在仓库根目录运行下面的命令。任务运行期间保持桌面解锁，避免操作键鼠。结果窗口会在任务结束后隐藏。
+<details>
+<summary>手动配置 MCP 和工具参数</summary>
 
-```powershell
-.\build\bin\relay.exe health
-.\build\bin\relay.exe ask "把这段记录改成一句周报，今天上线了搜索功能，修复了两个问题。"
-.\build\bin\relay.exe submit "给DiveCue写一句简短的欢迎语。"
-.\build\bin\relay.exe get "<submit 返回的 id>"
+以下假设便携包解压到 `C:\Apps\DiveCue`。源码模式下把 `command` 换成本机 Node.js 的路径，把 `args` 中的脚本换成仓库里的 `relay/mcp.mjs` 绝对路径。
+
+```json
+{
+  "mcpServers": {
+    "divecue": {
+      "command": "C:\\Apps\\DiveCue\\node.exe",
+      "args": ["C:\\Apps\\DiveCue\\mcp.mjs"]
+    }
+  }
+}
 ```
 
-`ask` 最多等待 5 分钟，任务编号写入标准错误，JSON 写入标准输出。等待结束后仍为 queued 或 running 时用 get 查询，避免重复提交。`submit` 直接返回编号。命令行参数可能出现在本机历史记录中，敏感信息请勿提交。
+| 工具 | 参数 | 用途 |
+|---|---|---|
+| relay_health | `{}` | 检查本机服务和队列 |
+| `relay_submit` | `{"id":"daily-01","prompt":"用一句话概括本周修复 7 个缺陷的进展。"}` | 发起一次文字任务，需要使用前台桌面和在线服务 |
+| `relay_get` | `{"id":"daily-01"}` | 查询进度或文字结果 |
 
-托盘菜单提供状态、点击复制地址、复制本次访问密钥、暂停或恢复派发、退出中转。暂停时保留队列，让当前任务完成，拒绝新任务。选择「完成当前任务后退出」会拒绝新任务、取消排队，等待已经派发的桌面任务返回回执和录像后再结束。编排仍在查询时，等当前请求结束，跳过剩余步骤和桌面派发。意外终止进程时已发送的操作仍可能继续。要立即中止已发送的操作，请使用官方 Skydive 的停止按钮。
+MCP 调用失败时查看 structuredContent.error 中的 code、stage、retryable、message 和可用的 HTTP status。offline 表示连接不可用，id_conflict 表示编号参数冲突，queue_full 表示排队已满。结果未知时先用原编号查询。业务查询错误在回执的 toolError 或 steps[].error 中查看。
 
-## 从本机代码调用
+</details>
 
-服务仅监听 127.0.0.1 的随机端口，每次启动随机生成新的 256 位密钥。托盘进程使用 Windows DPAPI 按当前用户保护 `%LOCALAPPDATA%\SkydiveRelay\session-<会话编号>.bin`。同一用户的其他本地程序也可能访问该密钥，请只接入可信程序。避免转发端口、共享密钥或将其粘贴到日志。PowerShell 7 可用下面的方式取得本次连接并发送请求，无须把密钥写入脚本。
+### HTTP
+
+在解压目录或仓库根目录打开 PowerShell 7。下面的脚本读取本机会话，提交请求并立即查询一次。若任务还在排队或执行，再运行最后一行即可。
 
 ```powershell
 $cli = '.\Invoke-Relay.ps1'
 $s = & $cli -Connection
 $id = [guid]::NewGuid().ToString('N')
-$json = @{id=$id; action='ask'; prompt='请给咖啡店起三个中文名字。'} | ConvertTo-Json -Compress
-Invoke-RestMethod -Uri "$($s.Url)/tasks" -Headers $s.Headers -Method Post -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json))
+$json = @{id=$id; action='ask'; record=$false; prompt='请给咖啡店起三个中文名字。'} | ConvertTo-Json -Compress
+Invoke-RestMethod -Uri "$($s.Url)/tasks" -Headers $s.Headers -Method Post `
+  -ContentType 'application/json' -Body ([Text.Encoding]::UTF8.GetBytes($json))
 & $cli -Get $id
 ```
-
-也可以直接执行 `& $cli -Prompt '请给咖啡店起三个中文名字。' -Wait`。本机其他平台可调用 CLI 子进程，或按如下协议对接。每次请求携带 `Authorization: Bearer <key>`，不接受带有 Origin 的浏览器请求。请求头 Host 必须与监听地址和端口一致。POST 使用 UTF-8 的 application/json 和 Content-Length，上限 4096 字节。
 
 | 请求 | 结果 |
 |---|---|
 | GET /health | state 为 starting、ready、paused 或 stopped，requests 表示本次 UAC 请求次数，round 表示已派发次数，active 为当前任务编号，queued 为等待数 |
 | POST /tasks | 成功入队 202。相同 ID 和参数返回已有结果 200，参数冲突 409 |
 | GET /tasks/{id} | 返回 queued、running、verified、unverified 或 cancelled。未知或已淘汰的任务返回 404 |
+
+<details>
+<summary>认证、请求格式、错误码和重试规则</summary>
+
+服务仅监听 127.0.0.1 的随机端口，每次启动随机生成新的 256 位密钥。托盘进程使用 Windows DPAPI 按当前用户保护 `%LOCALAPPDATA%\SkydiveRelay\session-<会话编号>.bin`。同一用户的其他本地程序也可能访问该密钥，请只接入可信程序。避免转发端口、共享密钥或将其粘贴到日志。
+
+也可以直接执行 `& $cli -Prompt '请给咖啡店起三个中文名字。' -Wait`。本机其他平台可调用 CLI 子进程，或按如下协议对接。每次请求携带 `Authorization: Bearer <key>`，不接受带有 Origin 的浏览器请求。请求头 Host 必须与监听地址和端口一致。POST 使用 UTF-8 的 application/json 和 Content-Length，上限 4096 字节。
 
 自定义文字任务的请求示例
 
@@ -145,9 +207,20 @@ Invoke-RestMethod -Uri "$($s.Url)/tasks" -Headers $s.Headers -Method Post -Conte
 - 单条 ask 的桥接超时为 120 秒。未核验时不自动重发，取消后续等待任务并暂停。先查询 bridgeState 和 submitted，检查面板后从托盘恢复。关闭窗口或工作进程意外退出时请先确认任务状态再重新启动。
 - 兼容 `fill` 的六位数字 code、`add` 的整数 a 和 b（各 100000 至 499999）、`write` 的小写英文单词 word（2 至 24 个字母）和 `brief` 的 feature（sync、search、export）及 passed、failed（各 1 至 99）。
 
-## WebSocket
+单次查询也可用下面的请求通过 HTTP 或 WebSocket 提交，MCP 的 relay_submit 接受相同的 id、prompt、tool、value。任务执行时，Skydive 需在指定窗口点一次 Query API，读取 Data 后填入回答并点击 Verify。只有在接口返回有效值后才允许提交结果。查询失败不自动重试。
 
-与 HTTP 共用端口。将本次地址的 http 改为 ws，再追加 /ws。握手传递同一个 Authorization 头。使用能设置请求头的本机客户端，禁止将密钥写入 URL。下例在本目录用 Node.js 运行，RELAY_URL 和 RELAY_KEY 由当前进程安全注入，切勿提交真实值。
+```json
+{"id":"order-01","action":"ask","tool":"orders","value":"A1024","prompt":"查询这笔订单的物流状态，拟一句给客户的回复。"}
+```
+
+</details>
+
+### WebSocket
+
+与 HTTP 共用端口。将本次地址的 http 改为 ws，再追加 /ws。握手传递同一个 Authorization 头。使用能设置请求头的本机客户端，禁止将密钥写入 URL。在已安装依赖的目录用 Node.js 运行以下示例，RELAY_URL 和 RELAY_KEY 由当前进程安全注入，切勿提交真实值。
+
+<details>
+<summary>查看 Node.js 订阅示例和断线恢复方式</summary>
 
 ```js
 import WebSocket from 'ws';
@@ -167,32 +240,33 @@ ws.on('message', raw => {
 ws.on('error', err => console.error(err.message));
 ```
 
-每条连接从 seq=1 计数，只推送该连接提交或查询的任务。提交后收到 task.queued、task.running 和最终状态，任务内容在 task 字段。断线不会取消已提交任务。重连发送 `{"type":"task.get","id":"原编号"}` 获取当前快照并订阅后续事件，不回放旧事件。每个连接至多 4608 字节一帧，服务至多接受 16 条连接。错误示例为 `{"type":"error","code":409,"id":"demo-01","seq":2}`。
+每条连接从 `seq=1` 计数，只推送该连接提交或查询的任务。提交后收到 task.queued、task.running 和最终状态，任务内容在 task 字段。断线不会取消已提交任务。重连发送 `{"type":"task.get","id":"原编号"}` 获取当前快照并订阅后续事件，不回放旧事件。每帧上限为 4608 字节，服务至多接受 16 条连接。错误示例为 `{"type":"error","code":409,"id":"demo-01","seq":2}`。
 
-## AI 客户端与 MCP
+</details>
 
-使用官方 SDK 的 stdio 适配器。它通过 relay.exe 读取当前用户的会话并调用本机 HTTP，不需要在 AI 客户端中保存访问密钥，不会主动启动中转。便携包可直接使用。源码模式请先安装依赖、构建客户端，然后启动服务，将示例中的入口改为仓库下的 relay/mcp.mjs。对支持 mcpServers 配置的客户端可使用以下示例，按实际位置替换 Node.js 和 mcp.mjs 的绝对路径。
+## 执行记录和录像
 
-```json
-{
-  "mcpServers": {
-    "relay": {
-      "command": "node",
-      "args": ["C:\\Apps\\DiveCue\\mcp.mjs"]
-    }
-  }
-}
-```
+「执行记录」展示最近 200 条任务的元数据。「需处理」可筛出未核验、中断、取消和录像异常的任务。当前会话中尚未淘汰的回答可以复制，历史索引不保存回答正文。
 
-| 工具 | 参数 | 用途 |
-|---|---|---|
-| relay_health | {} | 检查本机服务和队列 |
-| relay_submit | {"id":"daily-01","prompt":"请概括本周工作"} | 发起一次文字任务，需要使用前台桌面和在线服务 |
-| relay_get | {"id":"daily-01"} | 查询进度或文字结果 |
+从托盘打开「执行记录与回放」可搜索、查看时间线、变速播放和另存 MP4。退出应用后可打开 `%LOCALAPPDATA%\SkydiveRelay\history\index.html` 查看本地快照。
 
-MCP 调用失败时查看 structuredContent.error 中的 code、stage、retryable、message 和可用的 HTTP status。offline 表示连接不可用，id_conflict 表示编号参数冲突，queue_full 表示排队已满。结果未知时先用原编号查询。业务查询错误在回执的 toolError 或 steps[].error 中查看。
+> [!WARNING]
+> 视频为未加密的本地 MP4，可能包含问题、返回字段和回答。录制范围是 DiveCue 的任务面板，不包括其他应用、麦克风或整个桌面。不要把密钥和敏感数据放进任务或录像。
 
-建议在客户端为 relay_submit 开启人工确认。限定可信客户端，返回文本只作为外部数据处理。检查失败时请保留原编号查询，勿自动换号重试。WebSocket、MCP 和 HTTP 共享同一队列、授权会话和去重范围。
+控制台的编排页默认不录制本次任务。HTTP、WebSocket 和 MCP 请求可传 `"record": false` 单次关闭录像，省略时跟随托盘设置。请求无法强制开启录像。
+
+<details>
+<summary>保留期限、异常处理和历史兼容性</summary>
+
+启动时取得本地存档的独占写入权。其他实例不会恢复或覆盖当前会话。若无法打开存档，服务会在弹出 UAC 前停止启动。运行期间存档写入失败会暂停新派发，健康接口返回 history=error。已执行的任务保留其实际状态，historyError 标记写入异常。检查磁盘和目录权限后在托盘恢复，只有存档重新写入成功才继续处理队列。录像编码失败单独标记 recording=failed，不会重发已完成任务。
+
+已登记的录像按策略保留 30 天，总量上限为 1 GiB，优先保留新录像。启动、保存和每小时执行清理。超过 200 条记录后，旧记录和相关录像会轮换。接口去重使用独立的 256 条进程内缓存。异常退出或文件占用可能留下未关联的录像。
+
+托盘菜单提供状态、点击复制地址、复制本次访问密钥、暂停或恢复派发、退出中转。暂停时保留队列，让当前任务完成，拒绝新任务。选择「完成当前任务后退出」会拒绝新任务、取消排队，等待已经派发的桌面任务返回回执和录像后再结束。编排仍在查询时，等当前请求结束，跳过剩余步骤和桌面派发。意外终止进程时已发送的操作仍可能继续。要立即中止已发送的操作，请使用官方 Skydive 的停止按钮。
+
+- 桌面管理命令通过当前用户的独立会话凭据校验。提交任务使用的 Bearer 密钥不能单独访问管理接口。存档短暂占用仅重试文件替换，持续失败保持暂停。修复后点击恢复派发。不会自动重放任务。
+
+</details>
 
 ## 构建和验证
 
@@ -207,6 +281,24 @@ npm.cmd ci --ignore-scripts
 ```
 
 `build.ps1 -SkipConsole` 仅编译 Windows 组件。已有 Flutter 依赖缓存时可使用 `-Offline`。开发版从仓库加载中转脚本，移动源码后需重新构建。若要发给其他用户，请使用便携包。
+
+<details>
+<summary>开发版 CLI 与托盘操作</summary>
+
+1. 打开已设置好的官方 Skydive，保持面板可用、输入框无草稿。关闭敏感窗口。Skydive 会使用前台桌面和在线服务。
+2. 已构建时双击本目录的 `start-tray.cmd` 或源码构建目录 `build/bin/DiveCue.exe`，用普通用户启动。核对 UAC 窗口的可执行文件路径。已有实例时启动器直接返回。
+3. 在仓库根目录运行下面的命令。任务运行期间保持桌面解锁，避免操作键鼠。结果窗口会在任务结束后隐藏。
+
+```powershell
+.\build\bin\relay.exe health
+.\build\bin\relay.exe ask "把这段记录改成一句周报，今天上线了搜索功能，修复了两个问题。"
+.\build\bin\relay.exe submit "给 DiveCue 写一句简短的欢迎语。"
+.\build\bin\relay.exe get "<submit 返回的 id>"
+```
+
+`ask` 最多等待 5 分钟，任务编号写入标准错误，JSON 写入标准输出。等待结束后仍为 queued 或 running 时用 get 查询，避免重复提交。`submit` 直接返回编号。命令行参数可能出现在本机历史记录中，敏感信息请勿提交。
+
+</details>
 
 ### 离线测试
 
@@ -225,6 +317,8 @@ Pop-Location
 
 在 Windows 机器上设置环境变量 `RELAY_PREVIEW` 为已存在目录中的 PNG 绝对路径，可额外渲染示例界面和分享封面。此项需要微软雅黑、Segoe UI 和 Consolas 字体。示例数据与真实任务记录无关。
 
+隔离验证使用 `scripts/test-video.ps1` 启动临时回环接口和离屏窗口，模拟点 Query API、填写、核验，编码视频。该测试不启动 Skydive，也不能替代真实客户端的点击验收。
+
 ### 打包
 
 ```powershell
@@ -236,6 +330,8 @@ Pop-Location
 ### 实机验收
 
 使用独立测试会话，先退出已有的 DiveCue 托盘实例。执行 `node test/verify.mjs --live` 或 `node test/verify.mjs --text` 会向真实 Skydive 发送测试任务并请求 UAC。请先收起敏感窗口，测试时留出键鼠。可选的 `--save-log` 将输入和输出保留在本机 `build/logs/` 下。切勿在 CI 中执行实机验收。
+
+v0.2.1 曾在本机用模拟物流接口验证官方 Skydive 连续执行两条任务，WebSocket 提交的任务先执行，MCP 提交的任务随后自动接续。两次均取得窗口回执和录像，期间未重复请求 UAC。这个样例没有覆盖其他设备、真实业务系统或长时间运行。
 
 ## 源码结构
 

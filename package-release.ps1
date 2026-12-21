@@ -23,6 +23,10 @@ foreach($name in 'package.json','package-lock.json','README.md','Invoke-Relay.ps
 }
 $readmeAssets=New-Item -ItemType Directory -Path (Join-Path $app.FullName 'console')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'console/brand.png') -Destination $readmeAssets.FullName
+$media=New-Item -ItemType Directory -Path (Join-Path $app.FullName 'docs/media')
+foreach($name in 'overview.png','debug.png','flow.png','workflow.gif'){
+    Copy-Item -LiteralPath (Join-Path "$PSScriptRoot\docs\media" $name) -Destination $media.FullName
+}
 # Keep SkydiveRelay.exe for existing autostart entries and automation.
 Copy-Item -LiteralPath (Join-Path $app.FullName 'SkydiveRelay.exe') -Destination (Join-Path $app.FullName 'DiveCue.exe')
 Copy-Item -LiteralPath $node -Destination $app.FullName
@@ -39,7 +43,7 @@ $check=New-Item -ItemType Directory -Path (Join-Path $build.FullName 'relocated 
 & tar.exe -xf $zip -C $check.FullName
 Push-Location (Join-Path $check.FullName $folder)
 try{
-    foreach($required in 'DiveCue.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','ready.ico','busy.ico','error.ico','paused.ico'){
+    foreach($required in 'DiveCue.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','docs\media\overview.png','docs\media\debug.png','docs\media\flow.png','docs\media\workflow.gif','ready.ico','busy.ico','error.ico','paused.ico'){
         if(!(Test-Path -LiteralPath $required)){throw "Missing desktop component: $required"}
     }
     & .\node.exe --check .\tray.mjs
