@@ -36,6 +36,21 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   const controlKey=resident&&desktop?randomBytes(32).toString('hex'):null;
   let historyIssue;
   let draining=false,storageError=false,closed=false;
+  // The unelevated tray publishes process presence even with the console closed.
+  // Do not silently restart pending desktop work after an interruption.
+  let detected='unknown',lastProbe=0;
+  function presence(){
+    if(!controlKey)return;
+    if(performance.now()-lastProbe>6000)detected='unknown';
+    if(detected==='running')return;
+    const issue='skydive_'+detected;
+    if(active)active.interrupted??=issue;
+    if((active||queue.length)&&!paused&&!draining&&!stopped){
+      paused=true;
+      failure=issue;
+    }
+    return issue;
+  }
   function revision(tool){
     try{
       const version=resolveTool?.(tool);
@@ -94,10 +109,11 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       for(const ws of sockets.clients)if(ws.follow.has(r.id))send(ws,{type:'task.step',task:r,step});
     };
     const outcome=await executeSteps(job.steps,job.versions,queryTool,progress,
-      ()=>active===job && !storageError && !draining);
+      ()=>active===job && !storageError && !draining && !presence() && !job.interrupted);
     if(active!==job)return;
-    if(outcome.error||storageError||draining){
-      const reason=draining?'tray_exit':storageError?'history_write_failed':outcome.error;
+    presence();
+    if(outcome.error||storageError||draining||job.interrupted){
+      const reason=draining?'tray_exit':storageError?'history_write_failed':job.interrupted??outcome.error;
       Object.assign(r,{state:'cancelled',reason,submitted:false});
       notify(r);active=null;
       if(draining)return abort('tray_exit');
@@ -106,7 +122,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     sendJob(job,'context '+job.line.split(' ')[1]+' '+Buffer.from(outcome.data).toString('base64'));
   }
   const dispatch=()=>{
-    if(active || stopped || draining || paused || !queue.length || !workerPid)return;
+    if(active || stopped || draining || paused || !queue.length || !workerPid || presence())return;
     active=queue.shift();
     if((active.result.tool && revision(active.result.tool)!==active.version) ||
        active.steps?.some((s,i)=>revision(s.tool)!==active.versions[i])){
@@ -146,6 +162,14 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   createInterface({input:worker.stdout}).on('line',msg=>{
     if(!resident)log('local',/^ANSWER /.test(msg)?'Text receipt received':msg);
     const [event,n,pid,reason,elapsed,attempted,submitted,working,verified,stop]=msg.split(' ');
+    if(controlKey && event==='SKYDIVE'){
+      // Check for a gap before accepting the next heartbeat.
+      presence();
+      detected=n==='running'||n==='missing'?n:'unknown';
+      lastProbe=performance.now();
+      presence();
+      return;
+    }
     if(resident && ['PAUSE','RESUME','QUIT'].includes(event)){control(event.toLowerCase());return;}
     if(event==='UAC_REQUEST'){requests++; return;}
     if(event==='READY' && !workerPid){workerPid=Number(n);dispatch();return;}
@@ -186,6 +210,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     }
     if(event!=='PASS' && event!=='FAIL')return;
     if(!active || Number(n)!==active.round || Number(pid)!==workerPid)return abort('correlation_failed');
+    presence();
     const r=active.result;
     const ok=event==='PASS' && reason==='verified' && r.clicked && (!r.tool||r.toolState==='ok') && [attempted,submitted,working,verified].every(v=>v==='True') && stop==='False' && /^\d+$/.test(elapsed);
     Object.assign(r,{state:ok?'verified':'unverified',bridgeState:reason,workerPid,elapsedMs:Number(elapsed),
@@ -193,20 +218,25 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(ok && active.answer)Object.assign(r,{text:active.answer,source:'window'});
     if(r.toolState==='changed')r.reason='tool_changed';
     else if(r.toolState==='failed')r.reason='tool_failed';
+    const activeLost=!!active.interrupted||reason==='skydive_missing'||reason==='skydive_unknown';
     notify(r);
     active=null;
     if(draining)return abort('tray_exit');
     if(!ok){
       if(!resident || event!=='FAIL')return abort('unverified');
       paused=true;if(!storageError)failure=r.reason??reason;
-      cancelQueue();
+      if(!activeLost)cancelQueue();
       return;
     }
     dispatch();
   });
   function health(){
-    return {state:stopped?'stopped':draining?'draining':paused?'paused':workerPid?'ready':'starting',
-      workerPid,requests,round,queued:queue.length,active:active?.result.id,failure,
+    const issue=presence();
+    const state=stopped?'stopped':draining?'draining':!workerPid?'starting':paused||issue?'paused':'ready';
+    return {state,workerPid,requests,round,queued:queue.length,active:active?.result.id,failure:failure??issue,
+      ...(controlKey?{skydive:detected==='running',skydiveStatus:detected,
+        accepting:state==='ready'&&queue.length<24,
+        canResume:state==='paused'&&!issue&&!active?.interrupted}:{}),
       history:record?(storageError?'error':'ready'):undefined,historyIssue};
   }
   function control(action,id,recordId){
@@ -219,6 +249,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(!workerPid)return 409;
     if(action==='pause'){paused=true;return 200;}
     if(action==='resume'){
+      if(presence()||active?.interrupted)return 409;
       if(storageError){
         try{
           if(!record?.flush)throw Error('history_unavailable');
@@ -308,7 +339,10 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     const old=tasks.get(o.id);
     if(old)return old.line===spec[0] && old.noVideo===noVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
     if(draining)return reply(503,{error:'draining'});
-    if(stopped||paused||!workerPid)return reply(503,{error:storageError?'history_write_failed':paused?'paused':'unavailable'});
+    if(stopped||!workerPid)return reply(503,{error:'unavailable'});
+    if(storageError)return reply(503,{error:'history_write_failed'});
+    const issue=presence();
+    if(issue||paused)return reply(503,{error:issue??'paused'});
     if(queue.length>=24)return reply(429,{error:'queue_full'});
     const version=o.tool?revision(o.tool):null;
     if(o.tool&&!version)return reply(422,{error:'tool_unavailable'});
@@ -346,6 +380,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
         if(binary)return reject(400);
         let m;
         try{m=JSON.parse(data.toString());}catch{return reject(400);}
+        if(m?.type==='health.get')return send(ws,{type:'health',health:health()});
         if(m?.type==='task.submit'){
           const id=typeof m.task?.id==='string'?m.task.id:undefined;
           return submit(m.task,(code,task)=>code>=400?send(ws,{type:'error',code,id,error:task?.error}):snapshot(ws,task));

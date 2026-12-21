@@ -135,6 +135,12 @@ internal static class RelayCheck {
                     if(actual!=pid || !Desktop.HasText(new CUIAutomation(),win,pid,Ready(i)))return 5;
                     Thread.Sleep(1000);
 
+                    // Recheck after the panel settles, before any desktop input.
+                    var detection=RelayClient.ProbeSkydive();
+                    if(detection!="running"){
+                        output.WriteLine("FAIL "+i+" "+Pid+" skydive_"+detection+" 0 False False False False False");
+                        continue;
+                    }
                     var job=new Job{App="RelayCheck",Timeout=(line.StartsWith("ask ")||line.StartsWith("lookup ")||line.StartsWith("context "))?120:60,Demo=false, Expected=Verified(code),
                         Task=code.Length==24?command:command+" in the empty Test code box. Click Verify once, then stop. Only this single request. Do not use other apps."};
                     var r=ExecuteOnce(job,cancel);

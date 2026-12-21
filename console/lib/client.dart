@@ -5,6 +5,65 @@ import 'dart:math';
 
 typedef RowData = Map<String, dynamic>;
 
+// Only explicit server refusals mean that the task did not enter the queue.
+// A local timeout can occur after the server has accepted a request.
+class DispatchRejected implements Exception {
+  const DispatchRejected(this.message);
+  final String message;
+  @override
+  String toString() => 'Exception: $message';
+}
+
+Exception relayError(String cmd, String stderr) {
+  final code = stderr.trim();
+  if (cmd == 'submit-ui') {
+    final reason = switch (code) {
+      'RELAY_ERROR http_429 queue_full' => '等待队列已满，请等队列腾出位置后再提交。',
+      'RELAY_ERROR http_503 skydive_missing' => '未检测到 Skydive，请先打开官方客户端。',
+      'RELAY_ERROR http_503 skydive_unknown' => '暂时无法确认 Skydive 进程，请检查运行诊断。',
+      'RELAY_ERROR http_503 paused' => '派发已暂停，请先在控制台恢复派发。',
+      'RELAY_ERROR http_503 draining' => '中转正在退出，请重新启动服务后再提交。',
+      'RELAY_ERROR http_503 unavailable' => '服务尚未就绪，请检查中转状态。',
+      'RELAY_ERROR http_503 history_write_failed' => '执行记录写入失败，请检查目录和磁盘后恢复派发。',
+      'RELAY_ERROR http_409 tool_changed' => '查询配置已变更，请核对工具后重新确认。',
+      'RELAY_ERROR http_409 id_conflict' => '任务编号已被占用，请先核对执行记录。',
+      'RELAY_ERROR http_422 tool_unavailable' => '查询工具不可用，请检查已保存的配置。',
+      'RELAY_ERROR http_413' => '请求超过 4096 字节，请缩短任务说明或条件。',
+      'RELAY_ERROR http_400' ||
+      'RELAY_ERROR http_400 invalid_task' => '任务参数无效，请检查输入内容和编排条件。',
+      _ => null,
+    };
+    if (reason != null) return DispatchRejected(reason);
+  }
+  return Exception(switch (code) {
+    'RELAY_ERROR http_409' => '队列已变化，请刷新后重试',
+    'RELAY_ERROR http_503' => '服务尚未恢复，请检查执行记录目录',
+    'RELAY_ERROR http_404' => '本次会话中没有这条记录',
+    'RELAY_ERROR timeout' => '等待本机服务响应超时，请核对执行记录',
+    _ => '无法确认操作结果，请刷新后核对',
+  });
+}
+
+String? skydiveIssue(RowData data) => switch (data['skydiveStatus']) {
+  'missing' => '未检测到 Skydive',
+  'unknown' => 'Skydive 检测异常',
+  'running' => null,
+  _ => data['skydive'] == false ? '未检测到 Skydive' : null,
+};
+
+String? promptError(String text) {
+  if (text.trim().isEmpty || text.length > 500) {
+    return '请输入 1–500 个字符，部分符号占两个字符。';
+  }
+  if (RegExp(
+    r'[\p{Cc}\p{Cf}]',
+    unicode: true,
+  ).hasMatch(text.replaceAll(RegExp(r'[\r\n\t]'), ''))) {
+    return '任务说明含不可见控制字符，请检查粘贴的内容。';
+  }
+  return null;
+}
+
 class RelayClient {
   String get dir => File(Platform.resolvedExecutable).parent.path;
   Future<RowData> invoke(String cmd, [RowData? input]) async {
@@ -24,15 +83,7 @@ class RelayClient {
       final result = await out;
       final error = await errors;
       if (await p.exitCode != 0) {
-        throw Exception(
-          error.contains('409')
-              ? '队列已变化，请刷新后重试'
-              : error.contains('503')
-              ? '服务尚未恢复，请检查执行记录目录'
-              : error.contains('404')
-              ? '本次会话中没有这条记录'
-              : '无法确认操作结果，请刷新后核对',
-        );
+        throw relayError(cmd, error);
       }
       final data = jsonDecode(result) as RowData;
       if (studio && data['error'] != null) throw Exception(data['error']);

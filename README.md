@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/huangchengsir/DiveCue/releases/latest/download/DiveCue-win-x64.zip"><strong>下载 Windows x64 便携版</strong></a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#任务编排">任务编排</a> ·
@@ -56,6 +57,16 @@
 
 </details>
 
+### Skydive 存活检测
+
+托盘每 1.3 秒检查当前 Windows 会话中的 Skydive 进程。关闭控制台后仍会检查。无需启动中转，也可以在便携包目录运行 `.\relay.exe skydive` 查看本次检测结果。该命令不申请 UAC、不读取屏幕、不发送任务。
+
+- **未检测到进程**　暂停接收新任务。空闲时重新打开 Skydive 可自动恢复。手动暂停、存档故障或有任务被中断时，确认执行记录和等待队列后再点「恢复派发」。
+- **检测异常**　检测失败或超过 6 秒没有收到托盘心跳时暂停接收。检查托盘、当前登录会话及官方客户端。
+- **执行中断**　已派发的任务等待原回执，不自动重试。编排会等当前查询返回，跳过后续查询和桌面派发。待执行任务保留在本次服务的队列里。
+
+进程存在只说明当前会话运行着 Skydive。登录状态、网络、输入框和图形捕获能力需要另行确认。
+
 ## 界面预览
 
 在控制台查看服务状态、等待队列和最近的任务回执。点击任一记录可查看执行详情。
@@ -79,7 +90,7 @@
 | 2 · `shipping` | `shipping` | `$order` | 运输中，预计周三 17 点送达 |
 | 最终回答 | Skydive | 核对订单与物流状态，用一句话告诉我预计到达时间。 | 订单 A1024 正在运输中，预计周三 17 点送达。 |
 
-点击「运行编排」并确认。编排页会显示每一步的耗时和最终回答。若等待超时，先点「按原编号查询」，避免重复派发。`verified` 表示任务窗口和工作进程回执匹配，回答内容仍需自行核实。
+点击「运行编排」并确认。编排页会显示每一步的耗时和最终回答。队列已满或工具配置变化时，页面会说明原因，修正后可手动提交。没有收到回执时，先点「按原编号查询」，避免重复派发。「停止跟踪」仅结束本页跟踪，原任务仍可能执行。`verified` 表示任务窗口和工作进程回执匹配，回答内容仍需自行核实。
 
 <details>
 <summary>如何调试、保存和更新 GET 查询</summary>
@@ -124,6 +135,8 @@ HTTP 直接提交到 `POST /tasks`。WebSocket 将对象放进 `task.submit` 的
 ## 接入方式
 
 三种入口共用同一队列和任务编号。每个新任务使用唯一 ID。请求中断时，请保留原编号查询。
+
+可通过 HTTP `GET /health`、WebSocket `{"type":"health.get"}` 返回的 `health` 字段或 MCP `relay_health` 检查 `accepting`。未检测到进程时新任务返回 `skydive_missing`，检测异常时返回 `skydive_unknown`，HTTP 和 WebSocket 的错误码为 503。已有编号仍能查询。
 
 | 使用场景 | 提交任务 | 取回结果 |
 | --- | --- | --- |
@@ -179,7 +192,7 @@ Invoke-RestMethod -Uri "$($s.Url)/tasks" -Headers $s.Headers -Method Post `
 
 | 请求 | 结果 |
 |---|---|
-| GET /health | state 为 starting、ready、paused 或 stopped，requests 表示本次 UAC 请求次数，round 表示已派发次数，active 为当前任务编号，queued 为等待数 |
+| GET /health | state 为 starting、ready、paused、draining 或 stopped。accepting 表示能否接收任务，skydiveStatus 为 running、missing 或 unknown。requests 为 UAC 请求次数，round 为已派发次数，active 为当前任务编号，queued 为等待数 |
 | POST /tasks | 成功入队 202。相同 ID 和参数返回已有结果 200，参数冲突 409 |
 | GET /tasks/{id} | 返回 queued、running、verified、unverified 或 cancelled。未知或已淘汰的任务返回 404 |
 
@@ -247,7 +260,7 @@ ws.on('error', err => console.error(err.message));
 
 ## 执行记录和录像
 
-「执行记录」展示最近 200 条任务的元数据。「需处理」可筛出未核验、中断、取消和录像异常的任务。当前会话中尚未淘汰的回答可以复制，历史索引不保存回答正文。
+「执行记录」展示最近 200 条任务的元数据。可按编号、来源、工具或步骤名搜索，组合「已核验」「需处理」「有录像」筛选。已核验的任务若有查询或录像异常，也会出现在「需处理」中。打开详情可以复制任务编号，点击「播放录像」可用系统默认播放器打开对应的本机 MP4。当前会话中尚未淘汰的回答可以复制，历史索引不保存回答正文。
 
 从托盘打开「执行记录与回放」可搜索、查看时间线、变速播放和另存 MP4。退出应用后可打开 `%LOCALAPPDATA%\SkydiveRelay\history\index.html` 查看本地快照。
 

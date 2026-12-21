@@ -13,7 +13,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-async function setup(t){
+async function setup(t,{initial='running',...options}={}){
  const dir=mkdtempSync(join(tmpdir(),'relay-desktop-'));
  const history=openHistory(dir);
  let fail=false;
@@ -22,11 +22,11 @@ async function setup(t){
  const w=Object.assign(new EventEmitter(),{stdin:new PassThrough(),stdout:new PassThrough()});
  const lines=[];
  w.stdin.on('data',b=>lines.push(String(b).trim()));
- const s=await start(w,undefined,{resident:true,desktop:true,record});
+ const s=await start(w,undefined,{resident:true,desktop:true,record,...options});
  t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true,maxRetries:4});});
  const control=lines.shift().split(' ')[3];
  const emit=l=>w.stdout.write(l+'\n');
- emit('UAC_REQUEST');emit('READY 222');
+ emit('UAC_REQUEST');if(initial)emit('SKYDIVE '+initial);emit('READY 222');
  async function req(path,body,status=200,admin=true){
   const res=await fetch(s.url+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+s.key,'content-type':'application/json',...(admin?{'x-relay-control':control}:{})},body:body?JSON.stringify(body):undefined});
   assert.equal(res.status,status);return res.json();
@@ -34,6 +34,114 @@ async function setup(t){
  return {s,req,emit,lines,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
   pass:(n,code=123456)=>{emit('MATCH '+n+' '+code);emit('PASS '+n+' 222 verified 100 True True True True False');}};
 }
+test('desktop requires a recent session heartbeat and never auto-resumes a manual pause',async t=>{
+ const {req,emit,submit,lines}=await setup(t,{initial:null});
+ const initial=await req('/health');
+ assert.equal(initial.skydiveStatus,'unknown');
+ assert.equal(initial.accepting,false);
+ assert.equal((await submit('cold',123456,503)).error,'skydive_unknown');
+ emit('SKYDIVE missing');
+ const h=await req('/health');
+ assert.equal(h.state,'paused');assert.equal(h.skydive,false);
+ assert.equal(h.canResume,false);assert.equal(h.failure,'skydive_missing');
+ assert.equal((await submit('no',123456,503)).error,'skydive_missing');
+ await req('/control',{action:'resume'},409);
+ assert.equal((await req('/dashboard')).rows.length,0);
+ emit('SKYDIVE running');
+ assert.equal((await req('/health')).accepting,true);
+ await req('/control',{action:'pause'});
+ emit('SKYDIVE missing');emit('SKYDIVE running');
+ assert.equal((await req('/health')).state,'paused');
+ await req('/control',{action:'resume'});
+ assert.equal(lines.length,0);
+ const now=performance.now();
+ t.mock.method(performance,'now',()=>now+6100);
+ assert.equal((await req('/health')).skydiveStatus,'unknown');
+ assert.equal((await submit('stale',123456,503)).error,'skydive_unknown');
+ emit('SKYDIVE running');
+ assert.equal((await req('/health')).accepting,true);
+});
+
+test('process loss keeps pending work and old receipts, waits for explicit resume',async t=>{
+ const {req,emit,submit,pass,lines}=await setup(t);
+ await submit('a');await submit('b');
+ emit('SKYDIVE missing');
+ assert.equal((await submit('a',123456,200)).state,'running');
+ assert.equal((await submit('c',123456,503)).error,'skydive_missing');
+ emit('SKYDIVE running');
+ assert.equal((await req('/health')).canResume,false);
+ await req('/control',{action:'resume'},409);
+ pass(1);
+ const after=await req('/health');
+ assert.equal(after.state,'paused');assert.equal(after.queued,1);
+ assert.equal(after.canResume,true);assert.equal(lines.length,1);
+ assert.equal((await req('/tasks/a')).state,'verified');
+ await req('/control',{action:'resume'});
+ assert.equal(lines.length,2);pass(2);
+ assert.equal((await req('/health')).requests,1);
+});
+
+test('loss while the worker is finishing cannot replay the failed task',async t=>{
+ const {req,emit,submit,lines}=await setup(t);
+ await submit('sent');await submit('next',234567);
+ emit('SKYDIVE missing');
+ emit('FAIL 1 222 timeout 100 True True False False False');
+ assert.equal((await req('/tasks/sent')).state,'unverified');
+ assert.equal((await req('/tasks/next')).state,'queued');
+ emit('SKYDIVE running');
+ assert.equal(lines.length,1);
+ await req('/control',{action:'resume'});
+ assert.deepEqual(lines,['fill 123456','fill 234567']);
+});
+
+test('loss during workflow stops further queries and desktop dispatch even after rapid recovery',async t=>{
+ const pending=Promise.withResolvers();
+ let count=0;
+ const {req,emit,lines}=await setup(t,{resolveTool:()=>'a'.repeat(64),queryTool:()=>{count++;return pending.promise}});
+ const steps=['one','two'].map(name=>({name,tool:'orders',value:'A'}));
+ await req('/tasks',{action:'ask',id:'flow',prompt:'check',steps},202);
+ assert.equal(count,1);
+ emit('SKYDIVE missing');emit('SKYDIVE running');
+ pending.resolve({value:'ok'});
+ await new Promise(resolve=>setImmediate(resolve));
+ const r=await req('/tasks/flow');
+ assert.equal(r.state,'cancelled');assert.equal(r.reason,'skydive_missing');
+ assert.equal(r.submitted,false);assert.equal(count,1);assert.equal(lines.length,0);
+});
+
+test('WS can query health and MCP reports the same offline refusal',async t=>{
+ const {s,emit,lines}=await setup(t);
+ emit('SKYDIVE missing');
+ const ws=new WebSocket(s.url.replace('http:','ws:')+'/ws',{headers:{authorization:'Bearer '+s.key}});
+ t.after(()=>ws.terminate());
+ await once(ws,'open');
+ async function message(command){
+   const reply=once(ws,'message');ws.send(JSON.stringify(command));
+   return JSON.parse((await reply)[0]);
+ }
+ assert.equal((await message({type:'health.get'})).health.skydiveStatus,'missing');
+ const refusal=await message({type:'task.submit',task:{action:'ask',id:'ws',prompt:'hi'}});
+ assert.equal(refusal.error,'skydive_missing');assert.equal(refusal.code,503);
+ const client=new Client({name:'presence',version:'1'});
+ const server=createMcp(async(method,params)=>{
+   const post=method==='submit';
+   const reply=await fetch(s.url+(post?'/tasks':'/health'),{
+     method:post?'POST':'GET',headers:{'content-type':'application/json','x-relay-client':'mcp',authorization:'Bearer '+s.key},
+     body:post?JSON.stringify({...params,action:'ask'}):undefined
+   });
+   const result=await reply.json();
+   if(!reply.ok)throw Error('http_'+reply.status+' '+result.error);
+   return result;
+ });
+ const [a,b]=InMemoryTransport.createLinkedPair();
+ await server.connect(a);await client.connect(b);
+ t.after(()=>client.close());
+ assert.equal((await client.callTool({name:'relay_health',arguments:{}})).structuredContent.accepting,false);
+ const response=await client.callTool({name:'relay_submit',arguments:{id:'mcp',prompt:'hi'}});
+ assert.equal(response.isError,true);assert.equal(response.structuredContent.error.code,'skydive_missing');
+ assert.equal(lines.length,0);
+});
+
 test('only desktop controls reorder, cancel and resume pending jobs',async t=>{
  const {req,submit,emit,lines,pass}=await setup(t);
  await req('/dashboard',null,403,false);

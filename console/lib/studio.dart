@@ -426,9 +426,8 @@ class _StudioState extends State<Studio> {
     await run(() async {
       final seen = <String>{};
       final revisions = <String>[];
-      if (prompt.text.trim().isEmpty || prompt.text.length > 500) {
-        throw Exception('请输入 1–500 字的任务说明。');
-      }
+      final issue = promptError(prompt.text);
+      if (issue != null) throw Exception(issue);
       final list = steps.map((s) => s.json).toList();
       for (final (index, s) in steps.indexed) {
         final key = s.name.text.trim(),
@@ -469,7 +468,10 @@ class _StudioState extends State<Studio> {
       }
       if (!mounted) return;
       final h = await widget.client.invoke('dashboard');
+      final clientIssue = skydiveIssue(h);
+      if (clientIssue != null) throw Exception('$clientIssue，请检查官方客户端。');
       if (h['state'] != 'ready') throw Exception('请先在控制台启动或恢复中转。');
+      if (h['accepting'] == false) throw Exception('等待队列已满，请稍后再提交。');
       if (!mounted) return;
       final summary = list
           .map((s) => '${s['tool']} (${s['value']})')
@@ -484,7 +486,7 @@ class _StudioState extends State<Studio> {
       if (!mounted) return;
       setState(() {
         job = id;
-        receipt = {'state': 'queued'};
+        receipt = {'state': 'sending'};
       });
       if (scroll.hasClients) {
         scroll.animateTo(
@@ -496,12 +498,38 @@ class _StudioState extends State<Studio> {
         );
       }
       try {
-        await widget.client.invoke('submit-ui', task);
+        final accepted = await widget.client.invoke('submit-ui', task);
+        if (!mounted) return;
+        if (accepted['id'] != null && accepted['id'] != id) {
+          throw Exception('回执编号不匹配。');
+        }
+        setState(() => receipt = accepted);
+      } on DispatchRejected {
+        if (mounted) setState(() => receipt = null);
+        rethrow;
       } catch (_) {
-        throw Exception('未能确认派发，请先按原编号重新查询，避免重复执行。');
+        if (mounted) setState(() => receipt = {'state': 'unknown'});
+        throw Exception('未能确认派发，请先按原编号查询，避免重复执行。');
       }
       await follow();
     });
+  }
+
+  Future<void> stopTracking() async {
+    final id = job;
+    if (!await confirm(
+      '停止跟踪这条任务？',
+      '任务 $id 仍可能执行。停止跟踪不会取消任务，请先在执行记录中核对结果，避免重复派发。',
+      '停止跟踪',
+    )) {
+      return;
+    }
+    if (mounted && job == id && !busy) {
+      setState(() {
+        receipt = null;
+        error = '';
+      });
+    }
   }
 
   Future<void> follow() async {
@@ -509,7 +537,10 @@ class _StudioState extends State<Studio> {
     while (mounted) {
       final data = await widget.client.invoke('get $job');
       if (!mounted) return;
-      if (data['id'] != job) throw Exception('回执编号不匹配。');
+      final key = receipt?['recordId'];
+      if (data['id'] != job || (key != null && key != data['recordId'])) {
+        throw Exception('回执与原任务不匹配，请核对执行记录。');
+      }
       setState(() => receipt = data);
       if (!['queued', 'running'].contains(data['state'])) break;
       if (DateTime.now().isAfter(deadline)) {
@@ -1243,7 +1274,12 @@ class _StudioState extends State<Studio> {
                     onPressed:
                         busy ||
                             names.isEmpty ||
-                            ['running', 'queued'].contains(receipt?['state'])
+                            [
+                              'sending',
+                              'unknown',
+                              'running',
+                              'queued',
+                            ].contains(receipt?['state'])
                         ? null
                         : dispatch,
                     icon: const Icon(Icons.play_arrow_rounded),
@@ -1518,9 +1554,14 @@ class _StudioState extends State<Studio> {
               style: type(13, color: red),
             ),
           if (!busy && !done && !failed)
-            TextButton(
-              onPressed: () => run(follow),
-              child: const Text('按原编号查询'),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: () => run(follow),
+                  child: const Text('按原编号查询'),
+                ),
+                TextButton(onPressed: stopTracking, child: const Text('停止跟踪')),
+              ],
             ),
         ],
       ),

@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync,existsSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -7,6 +8,34 @@ import {PassThrough} from 'node:stream';
 import {EventEmitter} from 'node:events';
 import {start} from '../relay/relay.mjs';
 import {openHistory,renderHistory,publishIndex} from '../relay/history.mjs';
+
+test('offline history searches workflow metadata and distinguishes query and recording errors',()=>{
+  const markup=renderHistory([
+    {id:'first',state:'verified',created:1,channel:'HTTP',stepCount:1,events:[
+      {at:2,state:'step',step:{name:'parcel',tool:'shipping',state:'failed',error:'timeout',elapsedMs:5}}
+    ]},
+    {id:'second',state:'verified',created:3,channel:'MCP',recording:'failed',events:[]}
+  ]);
+  const elements=new Map();
+  const select=selector=>{
+    if(selector==='video')return null;
+    if(!elements.has(selector))elements.set(selector,{});
+    return elements.get(selector);
+  };
+  const script=markup.match(/<script>([\s\S]*?)<\/script>/)[1];
+  runInNewContext(script,{document:{querySelector:select,querySelectorAll:()=>[]}},{timeout:2000});
+  const search=value=>{
+    select('#search').oninput({target:{value}});
+    return select('#list').innerHTML;
+  };
+  for(const q of ['SHIPPING','parcel','timeout']){
+    assert.match(search(q),/first/);
+    assert.match(search(q),/查询异常/);
+    assert.doesNotMatch(search(q),/录像异常|second/);
+  }
+  assert.match(search('mcp'),/录像异常/);
+  assert.match(search('null'),/没有匹配的任务/);
+});
 
 test('index publication retries only transient sharing errors and never loops on persistent failure',()=>{
   let attempts=0;

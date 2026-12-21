@@ -14,6 +14,24 @@ using System.Windows.Forms;
 internal static class RelayClient {
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     static string url,key,control;
+    // Read-only and scoped to this interactive session. No UI automation or elevation.
+    internal static string ProbeSkydive(){
+        try{
+            int session;
+            using(var self=Process.GetCurrentProcess())session=self.SessionId;
+            bool found=false,uncertain=false;
+            foreach(var p in Process.GetProcessesByName("Skydive")){
+                using(p){
+                    try{if(p.SessionId==session)found=true;}
+                    catch(InvalidOperationException){} // Exited during enumeration.
+                    catch(System.ComponentModel.Win32Exception){uncertain=true;}
+                }
+            }
+            return found?"running":uncertain?"unknown":"missing";
+        }catch(InvalidOperationException){return "unknown";}
+        catch(System.ComponentModel.Win32Exception){return "unknown";}
+        catch(UnauthorizedAccessException){return "unknown";}
+    }
     static void Connect(){
         var file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SkydiveRelay","session-"+Process.GetCurrentProcess().SessionId+".bin");
@@ -99,7 +117,7 @@ internal static class RelayClient {
                     try{
                         Connect();
                         var status=Json.Deserialize<Dictionary<string,object>>(Http("/health"));
-                        if((string)status["state"]=="ready")return;
+                        if((string)status["state"]=="ready"||(string)status["state"]=="paused")return;
                     }catch(IOException){}catch(WebException){}
                 }
                 throw new Exception("等待授权超时，请检查托盘状态。");
@@ -116,12 +134,10 @@ internal static class RelayClient {
         data["encoder"]=File.Exists(Path.Combine(dir,"PanelEncoder.exe"));
         data["remote"]=SystemInformation.TerminalServerSession;
         data["autostart"]=Object.Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"SkydiveRelay",""),StartupCommand());
-        data["skydive"]=false;
-        foreach(var p in Process.GetProcessesByName("Skydive")){
-            using(p){
-                try{if(p.SessionId==Process.GetCurrentProcess().SessionId)data["skydive"]=true;}
-                catch(InvalidOperationException){}
-            }
+        if(!data.ContainsKey("skydiveStatus")){
+            var detection=ProbeSkydive();
+            data["skydiveStatus"]=detection;
+            data["skydive"]=detection=="running";
         }
         if(!data.ContainsKey("rows")){
             string file=Path.Combine(Root,"history","history.json");
@@ -150,11 +166,23 @@ internal static class RelayClient {
                 if(args[0]=="record-on")File.Delete(file);else File.WriteAllText(file,"off");
                 Console.WriteLine("{}");return 0;
             }
+            if(args.Length==2 && args[0]=="play"){
+                if(!Regex.IsMatch(args[1],@"\A[0-9a-f]{32}\.mp4\z"))return 2;
+                var video=Path.Combine(Root,"history",args[1]);
+                if(!File.Exists(video))throw new FileNotFoundException();
+                Process.Start(new ProcessStartInfo(video){UseShellExecute=true});
+                Console.WriteLine("{}");return 0;
+            }
             if(args.Length==1 && args[0]=="history"){
                 string file=Path.Combine(Root,"history","index.html");
                 if(!File.Exists(file))throw new FileNotFoundException();
                 Process.Start(new ProcessStartInfo(file){UseShellExecute=true});
                 Console.WriteLine("{}");return 0;
+            }
+            if(args.Length==1 && args[0]=="skydive"){
+                var detection=ProbeSkydive();
+                Console.WriteLine(Json.Serialize(new {skydiveStatus=detection,skydive=detection=="running"}));
+                return 0;
             }
             if(args.Length==1 && args[0]=="dashboard"){
                 var data=new Dictionary<string,object>();
@@ -204,7 +232,7 @@ internal static class RelayClient {
                 }
                 Console.WriteLine(result);return 2;
             }
-            Console.Error.WriteLine("relay health | ask <prompt> | submit <prompt> | get <id>");return 2;
+            Console.Error.WriteLine("relay health | skydive | ask <prompt> | submit <prompt> | get <id>");return 2;
         }catch(Exception e){Console.Error.WriteLine("RELAY_ERROR "+ErrorCode(e));return 1;}
     }
 #endif

@@ -18,7 +18,7 @@ internal sealed class RelayTray : IDisposable {
     readonly ToolStripMenuItem toggle=new ToolStripMenuItem("暂停派发");
     readonly string file;
     bool paused,ready,draining,polling,disposed;
-    string lastError;
+    string lastError,lastDetection;
     readonly Timer timer=new Timer{Interval=1300};
     readonly Dictionary<string,Icon> images=new Dictionary<string,Icon>();
     readonly ToolStripMenuItem counts=new ToolStripMenuItem("读取队列…"){Enabled=false};
@@ -27,6 +27,9 @@ internal sealed class RelayTray : IDisposable {
         try{System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
             Path.Combine(Dir,exe)){WorkingDirectory=Dir,UseShellExecute=false});}
         catch(Exception){icon.ShowBalloonTip(4000,"启动失败","请检查发行包中文件是否齐全。",ToolTipIcon.Warning);}
+    }
+    internal void ReportSkydive(){
+        if(!disposed)emit("SKYDIVE "+RelayClient.ProbeSkydive());
     }
     async void Refresh(){
         if(disposed||polling)return;
@@ -41,14 +44,21 @@ internal sealed class RelayTray : IDisposable {
             ready=phase=="ready"||phase=="paused";
             paused=phase=="paused";draining=phase=="draining"||phase=="stopped";
             recording.Checked=Recording;
-            toggle.Enabled=ready;
-            string badge=draining||!ready?"app_icon":cause!=""?"error":paused?"paused":busy?"busy":"ready";
+            string detection=Convert.ToString(h["skydiveStatus"]);
+            bool blocked=detection!="running";
+            toggle.Enabled=ready&&!blocked&&(!paused||Object.Equals(h["canResume"],true));
+            string badge=draining||!ready?"app_icon":blocked||cause!=""?"error":paused?"paused":busy?"busy":"ready";
             icon.Icon=images[badge];
             counts.Text="执行中  "+(busy?"1":"0")+"       排队  "+h["queued"];
             string title=draining?"正在退出":!ready?"等待授权":cause=="history_write_failed"?"已暂停 · 记录写入失败":
+                blocked?(detection=="missing"?"未检测到 Skydive":"Skydive 检测异常"):
+                cause=="skydive_missing"||cause=="skydive_unknown"?(busy?"Skydive 已恢复 · 等待回执":"Skydive 已恢复 · 请确认派发"):
                 cause!=""?"已暂停 · 请检查任务":paused?"已暂停":busy?"执行中 · "+h["active"]:"就绪 · 等待任务";
             Status(title);
             if(cause=="history_write_failed"&&lastError!=cause)HistoryFailed();
+            if(ready&&blocked&&lastDetection=="running")
+                icon.ShowBalloonTip(3500,"已暂停新派发",detection=="missing"?"当前会话未检测到 Skydive，请重新打开官方客户端。":"暂时无法确认 Skydive 进程，请检查运行诊断。",ToolTipIcon.Warning);
+            if(ready)lastDetection=detection;
             lastError=cause;
         }catch(Exception){
             if(!disposed){toggle.Enabled=false;icon.Icon=images["error"];Status("无法读取服务状态");}
@@ -119,14 +129,14 @@ internal sealed class RelayTray : IDisposable {
         });
         icon=new NotifyIcon{Icon=images["app_icon"],Text="DiveCue",ContextMenuStrip=menu,Visible=true};
         icon.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)Launch("RelayConsole.exe");};
-        timer.Tick+=(s,e)=>Refresh();
+        timer.Tick+=(s,e)=>{ReportSkydive();Refresh();};
         timer.Start();
     }
     void Copy(string value) {
         try{Clipboard.SetText(value);}
         catch(System.Runtime.InteropServices.ExternalException){Status("剪贴板忙，请重试");}
     }
-    internal void Ready(){if(!draining)Refresh();}
+    internal void Ready(){ReportSkydive();if(!draining)Refresh();}
     internal void Status(string message){
         if(draining)message="正在退出";
         toggle.Text=paused?"恢复派发":"暂停派发";
@@ -139,6 +149,7 @@ internal sealed class RelayTray : IDisposable {
         icon.ShowBalloonTip(5000,"无法保存执行记录","请检查磁盘空间和目录权限，再点击恢复派发。",ToolTipIcon.Warning);
     }
     internal void Complete(int round,bool ok,string detail,string clip){
+        ReportSkydive();
         if(!ok)paused=true;
         Status(!ok?"已暂停 · "+detail:paused?"已暂停":"已完成第 "+round+" 条，等待任务");
         if(clip=="failed"){

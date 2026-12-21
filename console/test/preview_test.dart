@@ -159,6 +159,23 @@ void main() {
 
     await frames(30, hold: 10);
     await shot(null);
+    await tester.tap(find.byIcon(Icons.history_rounded).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilterChip, '有录像'));
+    await tester.pumpAndSettle();
+    await shot('history.png');
+    mock.data.addAll({
+      'state': 'paused',
+      'skydive': false,
+      'skydiveStatus': 'missing',
+      'failure': 'skydive_missing',
+      'accepting': false,
+      'canResume': false,
+      'queue': [],
+    });
+    await tester.tap(find.byIcon(Icons.space_dashboard_outlined).first);
+    await tester.pump(const Duration(seconds: 2));
+    await shot('skydive-missing.png');
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(
       RepaintBoundary(

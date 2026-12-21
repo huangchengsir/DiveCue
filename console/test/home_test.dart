@@ -99,6 +99,74 @@ void main() {
     expect(find.text('确认派发').hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+  testWidgets(
+    'Skydive loss blocks new tasks and preserves access to diagnostics',
+    (t) async {
+      t.view.physicalSize = const Size(554, 468);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final mock = Mock();
+      mock.data.addAll({
+        'state': 'paused',
+        'history': 'ready',
+        'failure': 'skydive_missing',
+        'skydive': false,
+        'skydiveStatus': 'missing',
+        'canResume': false,
+        'accepting': false,
+      });
+      await t.pumpWidget(ConsoleApp(client: mock));
+      await t.pumpAndSettle();
+      bool canSend() =>
+          t
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '新建任务'))
+              .onPressed !=
+          null;
+      expect(canSend(), false);
+      expect(find.text('未检测到 Skydive'), findsOneWidget);
+      expect(find.textContaining('保留 1 条等待任务'), findsOneWidget);
+      expect(find.text('恢复派发'), findsNothing);
+      mock.data['skydiveStatus'] = 'unknown';
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.text('Skydive 检测异常'), findsOneWidget);
+      mock.data.addAll({
+        'skydiveStatus': 'running',
+        'skydive': true,
+        'canResume': true,
+      });
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpAndSettle();
+      expect(find.text('恢复派发'), findsOneWidget);
+      expect(canSend(), false);
+      expect(mock.commands, isEmpty);
+      mock.data['accepting'] = true;
+      await t.tap(find.text('恢复派发'));
+      await t.pumpAndSettle();
+      expect(mock.commands, ['resume']);
+      expect(canSend(), true);
+      expect(find.text('服务就绪'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
+    'fallback process check prevents false ready on legacy dashboards',
+    (t) async {
+      final mock = Mock();
+      mock.data.addAll({
+        'state': 'ready',
+        'history': 'ready',
+        'failure': null,
+        'skydive': false,
+      });
+      await t.pumpWidget(ConsoleApp(client: mock));
+      await t.pumpAndSettle();
+      expect(find.text('未检测到 Skydive'), findsOneWidget);
+      expect(find.text('服务就绪'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets('legacy services cannot be controlled', (tester) async {
     final mock = Mock();
     mock.data['legacy'] = true;

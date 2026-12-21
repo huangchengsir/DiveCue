@@ -26,6 +26,8 @@ const pageIcons = [
   Icons.tune_rounded,
 ];
 const labels = {
+  'sending': '正在提交',
+  'unknown': '派发待确认',
   'queued': '等待中',
   'running': '执行中',
   'cancelled': '已取消',
@@ -45,6 +47,8 @@ const failures = {
   'tray_exit': '中转退出时取消',
   'composer_not_open': '请打开 Skydive 输入框',
   'history_busy': '记录目录正被占用',
+  'skydive_missing': '未检测到 Skydive 进程',
+  'skydive_unknown': 'Skydive 进程检测异常',
 };
 const issues = {
   'ENOSPC': '磁盘空间不足',
@@ -176,8 +180,10 @@ class _HomeState extends State<Home> {
   int page = 0;
   RowData h = {'state': 'loading'};
   Timer? timer;
-  bool fetching = false, changing = false, onlyIssues = false;
-  String query = '';
+  bool fetching = false, changing = false;
+  final search = TextEditingController();
+  bool onlyIssues = false, onlyVideo = false, onlyVerified = false;
+  String get query => search.text.trim().toLowerCase();
   int generation = 0;
   String get phase => h['state'] ?? 'offline';
   bool get old => h['legacy'] == true;
@@ -185,7 +191,12 @@ class _HomeState extends State<Home> {
   bool get online => phase == 'ready' || waiting;
   bool get available => online && !old && !changing;
   bool get active => h['active'] != null;
+  String? get clientIssue => skydiveIssue(h);
+  bool get blocked => clientIssue != null;
+  bool get canResume =>
+      available && waiting && !blocked && h['canResume'] != false;
   String get status => switch (phase) {
+    'ready' || 'paused' when blocked && h['history'] != 'error' => clientIssue!,
     'ready' => active ? '正在执行' : '服务就绪',
     'paused' => '派发已暂停',
     'starting' => '等待授权',
@@ -200,7 +211,10 @@ class _HomeState extends State<Home> {
           ? '旧版因记录写入失败暂停。请从托盘退出旧版后启动新版。'
           : '旧版服务仅支持查看状态。请从托盘退出旧版后再启动新版。';
     }
-    if (phase == 'offline') return '启动时需确认一次 Windows 授权，关闭控制台后中转仍会运行。';
+    if (phase == 'offline') {
+      if (blocked) return '$clientIssue。请先打开官方客户端，启动中转后会持续检测。';
+      return '启动时需确认一次 Windows 授权，关闭控制台后中转仍会运行。';
+    }
     if (phase == 'unreachable') return '无法读取本机会话，请检查服务和当前登录用户。';
     if (phase == 'draining') return '停止接收新任务，正在等待当前操作完成。';
     if (phase == 'starting') return '请在 Windows 权限提示中确认 RelayCheck.exe。';
@@ -208,13 +222,30 @@ class _HomeState extends State<Home> {
     if (h['history'] == 'error') {
       return '${issues[h['historyIssue']] ?? '执行记录写入失败'}。请检查目录和磁盘，再点恢复派发。';
     }
+    if (blocked) {
+      final next = h['skydiveStatus'] == 'unknown'
+          ? '正在重新检测当前 Windows 会话。'
+          : '请打开本会话中的官方客户端。';
+      if (active) return '$next已停止新派发，请先核对当前任务的执行结果。';
+      if (queue.isNotEmpty) {
+        return '$next已保留 ${queue.length} 条等待任务，核对后请手动恢复。';
+      }
+      return '$next检测期间暂停接收新任务。';
+    }
+    if (['skydive_missing', 'skydive_unknown'].contains(h['failure'])) {
+      return active
+          ? '已检测到 Skydive，正在等待当前任务结束。'
+          : '已检测到 Skydive。请核对执行记录和等待队列，再恢复派发。';
+    }
     if (h['failure'] != null) {
       return '${failures[h['failure']] ?? h['failure']}。请核对执行记录后恢复。';
     }
     if (waiting) return active ? '当前任务继续执行，队列将等待恢复。' : '新任务暂不接收，等待队列已保留。';
     if (active) return '当前任务   ${h['active']}';
-    if (h['skydive'] != true) return '未检测到本会话的 Skydive 进程，请先打开官方客户端。';
-    return '正在监听本机请求，等待下一条任务。';
+    if (h['accepting'] == false) return '等待队列已满，请稍后再提交。';
+    return h['skydive'] == true
+        ? '已检测到 Skydive 进程，正在监听本机请求。'
+        : '正在监听本机请求，等待下一条任务。';
   }
 
   List<RowData> get rows => (h['rows'] as List? ?? []).cast<RowData>();
@@ -222,6 +253,7 @@ class _HomeState extends State<Home> {
   bool attention(RowData r) =>
       ['unverified', 'interrupted', 'cancelled'].contains(r['state']) ||
       ['missing', 'failed'].contains(r['recording']) ||
+      ['changed', 'failed'].contains(r['toolState']) ||
       (r['events'] as List? ?? []).any((e) => e['step']?['state'] == 'failed');
   @override
   void initState() {
@@ -233,6 +265,7 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     timer?.cancel();
+    search.dispose();
     super.dispose();
   }
 
@@ -329,86 +362,121 @@ class _HomeState extends State<Home> {
     );
   }
 
-  void go(int dest) => setState(() {
-    page = dest;
-    query = '';
-    onlyIssues = false;
-  });
+  void clearFilters() {
+    search.clear();
+    onlyIssues = onlyVideo = onlyVerified = false;
+  }
+
+  void go(int dest, {bool verified = false, bool issuesOnly = false}) =>
+      setState(() {
+        page = dest;
+        clearFilters();
+        onlyVerified = verified;
+        onlyIssues = issuesOnly;
+      });
+
   Future<void> compose() async {
     String prompt = '';
     bool record = false;
+    bool sending = false;
+    String? rejection;
+    final id = widget.client.newId();
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
-        builder: (ctx, update) => AlertDialog(
-          scrollable: true,
-          title: const Text('新建文字任务'),
-          content: SizedBox(
-            width: 480,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
-                  style: type(13, color: muted),
-                ),
-                gap(16),
-                TextField(
-                  autofocus: true,
-                  onChanged: (v) => update(() => prompt = v),
-                  minLines: 3,
-                  maxLines: 5,
-                  maxLength: 500,
-                  decoration: const InputDecoration(hintText: '输入问题或需要处理的文字…'),
-                ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  controlAffinity: ListTileControlAffinity.leading,
-                  title: txt(
-                    h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+        builder: (ctx, update) => PopScope(
+          canPop: !sending,
+          child: AlertDialog(
+            scrollable: true,
+            title: const Text('新建文字任务'),
+            content: SizedBox(
+              width: 480,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
+                    style: type(13, color: muted),
                   ),
-                  value: record,
-                  onChanged: h['recording'] == true
-                      ? (v) => update(() => record = v!)
-                      : null,
-                ),
-              ],
+                  gap(16),
+                  TextField(
+                    autofocus: true,
+                    readOnly: sending,
+                    onChanged: (v) => update(() {
+                      prompt = v;
+                      rejection = null;
+                    }),
+                    minLines: 3,
+                    maxLines: 5,
+                    maxLength: 500,
+                    decoration: InputDecoration(
+                      hintText: '输入问题或需要处理的文字…',
+                      errorText: prompt.isEmpty ? null : promptError(prompt),
+                      errorMaxLines: 2,
+                    ),
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: txt(
+                      h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+                    ),
+                    value: record,
+                    onChanged: !sending && h['recording'] == true
+                        ? (v) => update(() => record = v!)
+                        : null,
+                  ),
+                  if (rejection != null)
+                    Text(rejection!, style: type(13, color: red)),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: sending ? null : () => Navigator.pop(c),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: sending || promptError(prompt) != null
+                    ? null
+                    : () async {
+                        if (sending) return;
+                        update(() {
+                          sending = true;
+                          rejection = null;
+                        });
+                        try {
+                          await widget.client.invoke('submit-ui', {
+                            'action': 'ask',
+                            'id': id,
+                            'prompt': prompt,
+                            if (!record) 'record': false,
+                          });
+                          if (ctx.mounted) Navigator.pop(ctx, true);
+                        } on DispatchRejected catch (e) {
+                          if (ctx.mounted) {
+                            update(() {
+                              sending = false;
+                              rejection = e.message;
+                            });
+                          }
+                        } catch (_) {
+                          if (ctx.mounted) Navigator.pop(ctx, false);
+                        }
+                      },
+                child: Text(sending ? '正在提交' : '确认派发'),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: prompt.trim().isEmpty
-                  ? null
-                  : () => Navigator.pop(c, true),
-              child: const Text('确认派发'),
-            ),
-          ],
         ),
       ),
     );
-    if (ok != true || !mounted) return;
-    final id = widget.client.newId();
-    await apply(() async {
-      try {
-        await widget.client.invoke('submit-ui', {
-          'action': 'ask',
-          'id': id,
-          'prompt': prompt,
-          if (!record) 'record': false,
-        });
-        if (mounted) {
-          go(1);
-          toast('已提交  $id');
-        }
-      } catch (_) {
-        toast('未能确认派发，请先查询原编号 $id');
-      }
-    });
+    if (ok == null || !mounted) return;
+    go(ok ? 1 : 2);
+    if (!ok) search.text = id;
+    toast(ok ? '已提交  $id' : '未能确认派发，已按原编号筛选记录。请先核对，避免重复派发。');
+    await refresh(force: true);
   }
 
   @override
@@ -478,7 +546,13 @@ class _HomeState extends State<Home> {
                             gap(8),
                           ],
                           FilledButton.icon(
-                            onPressed: available && !waiting ? compose : null,
+                            onPressed:
+                                available &&
+                                    !waiting &&
+                                    !blocked &&
+                                    h['accepting'] != false
+                                ? compose
+                                : null,
                             icon: const Icon(Icons.add, size: 19),
                             label: const Text('新建任务'),
                           ),
@@ -486,95 +560,53 @@ class _HomeState extends State<Home> {
                       ),
                     ),
                     Expanded(
-                      child: ListView(
-                        key: ValueKey(page),
-                        padding: const EdgeInsets.only(bottom: 26),
-                        children: [
-                          if (page == 0) ...[
-                            hero(),
-                            gap(18),
-                            stats(),
-                            gap(24),
-                            section(
-                              '最近执行',
-                              TextButton(
-                                onPressed: () => go(2),
-                                child: const Text('全部记录  →'),
-                              ),
-                            ),
-                            history(rows.take(5).toList()),
-                          ],
-                          if (page == 1) ...[
-                            hero(),
-                            gap(20),
-                            section(
-                              '等待队列',
-                              txt(
-                                old ? '旧版仅支持查看数量' : '${queue.length} / 24',
-                                13,
-                                muted,
-                              ),
-                            ),
-                            card(
-                              queue.isEmpty
-                                  ? empty('暂无等待任务', Icons.layers_outlined)
-                                  : Column(
-                                      children: [
-                                        for (final r in queue) queueRow(r),
-                                      ],
-                                    ),
-                            ),
-                          ],
-                          if (page == 2) ...[
-                            Wrap(
-                              spacing: 10,
-                              runSpacing: 10,
-                              crossAxisAlignment: WrapCrossAlignment.center,
+                      child: page == 2
+                          ? historyPage()
+                          : ListView(
+                              key: ValueKey(page),
+                              padding: const EdgeInsets.only(bottom: 26),
                               children: [
-                                SizedBox(
-                                  width: 240,
-                                  child: TextField(
-                                    onChanged: (s) => setState(
-                                      () => query = s.trim().toLowerCase(),
-                                    ),
-                                    decoration: const InputDecoration(
-                                      prefixIcon: Icon(Icons.search),
-                                      hintText: '搜索编号、来源或工具',
-                                      isDense: true,
+                                if (page == 0) ...[
+                                  hero(),
+                                  gap(18),
+                                  stats(),
+                                  gap(24),
+                                  section(
+                                    '最近执行',
+                                    TextButton(
+                                      onPressed: () => go(2),
+                                      child: const Text('全部记录  →'),
                                     ),
                                   ),
-                                ),
-                                FilterChip(
-                                  selected: onlyIssues,
-                                  onSelected: (b) =>
-                                      setState(() => onlyIssues = b),
-                                  label: const Text('需处理'),
-                                ),
-                                TextButton.icon(
-                                  onPressed: () => apply(() async {
-                                    await widget.client.invoke('history');
-                                  }),
-                                  icon: const Icon(Icons.play_circle_outline),
-                                  label: const Text('录像与时间线'),
-                                ),
+                                  history(rows.take(5).toList()),
+                                ],
+                                if (page == 1) ...[
+                                  hero(),
+                                  gap(20),
+                                  section(
+                                    '等待队列',
+                                    txt(
+                                      old
+                                          ? '旧版仅支持查看数量'
+                                          : '${queue.length} / 24',
+                                      13,
+                                      muted,
+                                    ),
+                                  ),
+                                  card(
+                                    queue.isEmpty
+                                        ? empty('暂无等待任务', Icons.layers_outlined)
+                                        : Column(
+                                            children: [
+                                              for (final r in queue)
+                                                queueRow(r),
+                                            ],
+                                          ),
+                                  ),
+                                ],
+                                if (page == 3) ...settings(),
                               ],
                             ),
-                            gap(16),
-                            history(
-                              rows
-                                  .where(
-                                    (r) =>
-                                        (!onlyIssues || attention(r)) &&
-                                        '${r['id']} ${r['channel']} ${r['tool']}'
-                                            .toLowerCase()
-                                            .contains(query),
-                                  )
-                                  .toList(),
-                            ),
-                          ],
-                          if (page == 3) ...settings(),
-                        ],
-                      ),
                     ),
                   ],
                 ),
@@ -681,7 +713,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.1', 11, muted),
+                    txt('Windows   /   v0.3.2', 11, muted),
                   ],
                 ),
               ),
@@ -713,7 +745,7 @@ class _HomeState extends State<Home> {
     ),
   );
   Widget hero() {
-    final warning = waiting || old || phase == 'unreachable';
+    final warning = blocked || waiting || old || phase == 'unreachable';
     final accent = warning ? const Color(0xffffd397) : ice;
     return Container(
       decoration: BoxDecoration(
@@ -780,11 +812,15 @@ class _HomeState extends State<Home> {
                         ),
                         onPressed: phase == 'offline' && !changing
                             ? () => apply(() => widget.client.launch(false))
-                            : available
+                            : blocked && online
+                            ? () => refresh(force: true)
+                            : (waiting ? canResume : available)
                             ? () => control(waiting ? 'resume' : 'pause')
                             : null,
                         icon: Icon(
-                          waiting || phase == 'offline'
+                          blocked && online
+                              ? Icons.refresh_rounded
+                              : waiting || phase == 'offline'
                               ? Icons.play_arrow_rounded
                               : Icons.pause_rounded,
                           size: 19,
@@ -792,6 +828,8 @@ class _HomeState extends State<Home> {
                         label: Text(
                           phase == 'offline'
                               ? '启动服务'
+                              : blocked && online
+                              ? '刷新状态'
                               : waiting
                               ? '恢复派发'
                               : '暂停派发',
@@ -838,8 +876,7 @@ class _HomeState extends State<Home> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(18),
                     onTap: () {
-                      go(i < 2 ? 1 : 2);
-                      if (i == 3) setState(() => onlyIssues = true);
+                      go(i < 2 ? 1 : 2, verified: i == 2, issuesOnly: i == 3);
                     },
                     child: Container(
                       margin: const EdgeInsets.symmetric(vertical: 18),
@@ -876,10 +913,11 @@ class _HomeState extends State<Home> {
     );
   }
 
-  Widget empty(String text, IconData icon) => Padding(
-    padding: const EdgeInsets.all(42),
-    child: Center(
+  Widget empty(String text, IconData icon) => Center(
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 12),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(icon, color: muted, size: 32),
           gap(12),
@@ -913,15 +951,133 @@ class _HomeState extends State<Home> {
       ],
     ),
   );
-  Widget history(List<RowData> data) => card(
+  bool matches(RowData row, String term) {
+    if (onlyVideo && row['video'] == null ||
+        onlyIssues && !attention(row) ||
+        onlyVerified && row['state'] != 'verified') {
+      return false;
+    }
+    if (term.isEmpty) return true;
+    final fields = [
+      row['id'],
+      row['channel'] ?? '本机',
+      row['tool'],
+      labels[row['state']],
+      row['reason'],
+      failures[row['reason']],
+      row['toolError'],
+      for (final event in row['events'] ?? [])
+        if (event['step'] != null) ...[
+          event['step']['name'],
+          event['step']['tool'],
+          event['step']['error'],
+        ],
+    ];
+    return fields.whereType<String>().any(
+      (s) => s.toLowerCase().contains(term),
+    );
+  }
+
+  Widget historyPage() {
+    final all = rows;
+    final term = query;
+    final results = all.where((r) => matches(r, term)).toList();
+    final filtered = onlyVideo || onlyVerified || onlyIssues || term.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(
+                width: 265,
+                child: TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: '搜索编号、来源、工具或步骤',
+                    fillColor: Colors.white,
+                    isDense: true,
+                    suffixIcon: search.text.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清空搜索',
+                            onPressed: () => setState(search.clear),
+                            icon: const Icon(Icons.close, size: 18),
+                          ),
+                  ),
+                ),
+              ),
+              FilterChip(
+                selected: onlyVerified,
+                onSelected: (b) => setState(() => onlyVerified = b),
+                label: const Text('已核验'),
+              ),
+              FilterChip(
+                selected: onlyIssues,
+                onSelected: (b) => setState(() => onlyIssues = b),
+                label: const Text('需处理'),
+              ),
+              FilterChip(
+                selected: onlyVideo,
+                onSelected: (b) => setState(() => onlyVideo = b),
+                label: const Text('有录像'),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: txt(
+                  filtered
+                      ? '匹配 ${results.length} / ${all.length} 条'
+                      : '共 ${all.length} 条记录',
+                  13,
+                  muted,
+                ),
+              ),
+              if (filtered)
+                TextButton(
+                  onPressed: () => setState(clearFilters),
+                  child: const Text('重置筛选'),
+                ),
+              TextButton.icon(
+                onPressed: () => apply(() async {
+                  await widget.client.invoke('history');
+                }),
+                icon: const Icon(Icons.play_circle_outline, size: 19),
+                label: const Text('录像与时间线'),
+              ),
+            ],
+          ),
+          gap(6),
+          Expanded(child: history(results, full: true)),
+        ],
+      ),
+    );
+  }
+
+  Widget history(List<RowData> data, {bool full = false}) => card(
     data.isEmpty
         ? empty(
-            h['archiveUnreadable'] == true ? '无法打开本地记录' : '没有符合条件的执行记录',
+            h['archiveUnreadable'] == true
+                ? '无法打开本地记录'
+                : rows.isEmpty
+                ? '暂无执行记录'
+                : '没有符合条件的执行记录',
             Icons.inbox_outlined,
           )
         : ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
+            key: full
+                ? ValueKey((query, onlyIssues, onlyVideo, onlyVerified))
+                : null,
+            shrinkWrap: !full,
+            physics: full ? null : const NeverScrollableScrollPhysics(),
             itemCount: data.length,
             separatorBuilder: (c, i) => const Divider(
               height: 1,
@@ -1040,7 +1196,24 @@ class _HomeState extends State<Home> {
     await showDialog<void>(
       context: context,
       builder: (c) => AlertDialog(
-        title: txt(r['id'], 18, ink, FontWeight.bold),
+        title: Row(
+          children: [
+            Expanded(
+              child: SelectableText(
+                r['id'],
+                style: type(17, weight: FontWeight.bold),
+              ),
+            ),
+            IconButton(
+              tooltip: '复制任务编号',
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: r['id']));
+                toast('任务编号已复制');
+              },
+              icon: const Icon(Icons.copy_rounded, size: 18),
+            ),
+          ],
+        ),
         content: SizedBox(
           width: 490,
           child: SingleChildScrollView(
@@ -1060,6 +1233,8 @@ class _HomeState extends State<Home> {
                   txt('历史索引不保存回答正文', 13, muted),
                   gap(14),
                 ],
+                if (r['submitted'] == false && r['state'] != 'verified')
+                  Text('未派发到 Skydive', style: type(13, color: muted)),
                 if (r['reason'] != null && r['reason'] != 'verified')
                   Text(
                     failures[r['reason']] ?? r['reason'],
@@ -1111,12 +1286,22 @@ class _HomeState extends State<Home> {
               },
               child: const Text('复制回答'),
             ),
-          if (r['video'] != null)
-            TextButton(
-              onPressed: () => apply(() async {
-                await widget.client.invoke('history');
-              }),
-              child: const Text('打开回放页'),
+          if (r['video'] is String &&
+              RegExp(r'^[0-9a-f]{32}\.mp4$').hasMatch(r['video']))
+            TextButton.icon(
+              onPressed: () async {
+                try {
+                  await widget.client.invoke('play ${r['video']}');
+                } catch (_) {
+                  if (c.mounted) {
+                    Navigator.pop(c);
+                    toast('无法打开录像，请检查文件是否仍在，以及本机默认播放器。');
+                    await refresh(force: true);
+                  }
+                }
+              },
+              icon: const Icon(Icons.play_circle_outline, size: 18),
+              label: const Text('播放录像'),
             ),
           FilledButton(
             onPressed: () => Navigator.pop(c),
@@ -1150,7 +1335,7 @@ class _HomeState extends State<Home> {
           item(
             Icons.desktop_windows_outlined,
             '交互桌面',
-            '${h['remote'] == true ? '远程桌面' : '本地会话'}   ·   ${h['skydive'] == true ? '检测到 Skydive 进程' : '未检测到 Skydive 进程'}。进程状态不能确认图形捕获可用。',
+            '${h['remote'] == true ? '远程桌面' : '本地会话'}   ·   ${clientIssue ?? (h['skydive'] == true ? '检测到 Skydive 进程' : '等待检测')}。进程状态不能确认登录、网络或图形捕获可用。',
           ),
           item(
             Icons.folder_outlined,
@@ -1160,7 +1345,7 @@ class _HomeState extends State<Home> {
                 : h['history'] == 'ready'
                 ? '存档可写，保留最近 200 条任务'
                 : '服务未连接，仅读取本地存档',
-            waiting && available
+            canResume
                 ? TextButton(
                     onPressed: () => control('resume'),
                     child: const Text('恢复派发'),

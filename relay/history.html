@@ -49,7 +49,7 @@ $('h1').textContent={records:'执行记录',api:'接入中心',tools:'接口工�
 $('#intro').textContent=key==='records'?'按任务查看执行过程、耗时与本地录像。':key==='api'?'三个入口共用同一条任务队列。':'先调试接口，再把通过验证的查询交给任务使用。';
 $('#head').innerHTML=key==='records'?btn('refresh','刷新','refresh')+btn('privacy','录像说明','video','btn primary'):'';
 if(key==='api')return api();if(key==='tools')return tools();
-el.innerHTML='<div class="board"><aside><div class="filters"><label class="search">'+icon('search')+'<input id="search" placeholder="搜索任务、工具或编号" aria-label="搜索任务"><kbd>/</kbd></label><div class="row">'+['全部','有录像','需处理'].map((v,i)=>btn('f'+i,v,'',filter===i?'on':'')).join('')+'</div></div><div id="list"></div><div class="asidefoot row">'+icon('lock')+'仅保存在本机 · '+rows.length+' 条记录</div></aside><article id="detail"></article></div>';
+el.innerHTML='<div class="board"><aside><div class="filters"><label class="search">'+icon('search')+'<input id="search" placeholder="搜索编号、工具或步骤" aria-label="搜索任务"><kbd>/</kbd></label><div class="row">'+['全部','有录像','需处理'].map((v,i)=>btn('f'+i,v,'',filter===i?'on':'')).join('')+'</div></div><div id="list"></div><div class="asidefoot row">'+icon('lock')+'仅保存在本机 · '+rows.length+' 条记录</div></aside><article id="detail"></article></div>';
 $('#search').value=query;$('#search').oninput=e=>{query=e.target.value;list()};list()}
 const title=r=>r.title||(r.stepCount?'组合查询 · '+r.stepCount+' 步':r.tool?'查询 '+r.tool:names[r.action])+' · '+r.id;
 const needsAttention=r=>r.events?.some(e=>e.step?.state==='failed')||['interrupted','unverified','cancelled'].includes(r.state)||['failed','missing'].includes(r.recording)||['changed','failed'].includes(r.toolState);
@@ -75,11 +75,15 @@ return '<section class="report"><h3>'+icon(needsAttention(r)?'clock':'check')+he
 line('执行状态',states[r.state])+line('面板录像',clip,failed)+'</section>'}
 function list(){
 let prev='',html='',shown=[];
+const term=query.trim().toLowerCase();
 rows.forEach((r,i)=>{
-if(filter===1&&!r.video||filter===2&&!needsAttention(r)||!(title(r)+' '+r.channel+' '+r.id+' '+(r.tool||'')).toLowerCase().includes(query.trim().toLowerCase()))return;
+if(filter===1&&!r.video||filter===2&&!needsAttention(r))return;
+if(term&&![title(r),r.channel,r.id,r.tool,states[r.state],r.reason,r.toolError,
+  ...(r.events||[]).flatMap(e=>[e.step?.name,e.step?.tool,e.step?.error])]
+  .some(value=>typeof value==='string'&&value.toLowerCase().includes(term)))return;
 shown.push(i);
 if(day(r.created)!==prev){prev=day(r.created);html+='<div class="date">'+prev+'</div>'}
-html+='<button class="item" data-do="row'+i+'"><span class="typ">'+icon(r.video?'play':r.icon||'doc')+'</span><span style="min-width:0"><span class="name">'+esc(title(r))+'</span><small>'+fmt(r.created)+' · '+esc(r.channel)+'</small></span><span class="dur">'+(needsAttention(r)?'<span class="badge warn">'+(r.state==='verified'?'录像异常':esc(states[r.state]))+'</span>':(r.video?icon('video'):'')+(r.elapsedMs?(r.elapsedMs/1000).toFixed(1)+'s':esc(states[r.state])))+'</span></button>'});
+html+='<button class="item" data-do="row'+i+'"><span class="typ">'+icon(r.video?'play':r.icon||'doc')+'</span><span style="min-width:0"><span class="name">'+esc(title(r))+'</span><small>'+fmt(r.created)+' · '+esc(r.channel)+'</small></span><span class="dur">'+(needsAttention(r)?'<span class="badge warn">'+(r.state==='verified'?(['failed','missing'].includes(r.recording)?'录像异常':'查询异常'):esc(states[r.state]))+'</span>':(r.video?icon('video'):'')+(r.elapsedMs?(r.elapsedMs/1000).toFixed(1)+'s':esc(states[r.state])))+'</span></button>'});
 $('#list').innerHTML=html||'<div class="empty">没有匹配的任务</div>';
 if(!shown.includes(current))current=shown[0];detail()}
 function detail(){
