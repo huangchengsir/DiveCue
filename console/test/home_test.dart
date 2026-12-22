@@ -40,7 +40,7 @@ class Mock extends RelayClient {
       commands.add(input!['action']);
       data.addAll({'state': 'ready', 'history': 'ready', 'failure': null});
     }
-    if (cmd == 'submit-ui') commands.add(input!['prompt']);
+    if (cmd == 'desktop') commands.add(input!['prompt']);
     if (cmd == 'desktop') desktopJob = input;
     if (cmd.startsWith('get ')) return {'recordId': 'abc', 'text': '本次回答'};
     return Map.of(data);
@@ -64,7 +64,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('新建任务'));
     await t.pumpAndSettle();
-    await t.tap(find.text('桌面执行'));
+    expect(find.text('文字问答'), findsNothing);
     await t.pumpAndSettle();
     expect(find.text('自动选择应用'), findsOneWidget);
     expect(find.text('仅 Edge'), findsOneWidget);
@@ -106,7 +106,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('新建任务'));
       await t.pumpAndSettle();
-      await t.tap(find.text('桌面执行'));
+      expect(find.text('文字问答'), findsNothing);
       await t.pumpAndSettle();
       expect(find.byType(CheckboxListTile), findsNothing);
       await t.enterText(find.byType(TextField).first, '打开项目主页');
@@ -152,7 +152,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '你好');
       await tester.pump();
-      await tester.tap(find.text('确认派发'));
+      await tester.tap(find.text('交给 Skydive 执行'));
       await tester.pumpAndSettle();
       expect(mock.commands.last, '你好');
       await tester.pumpWidget(const SizedBox());
@@ -171,7 +171,7 @@ void main() {
     expect(find.byTooltip('接口与编排'), findsOneWidget);
     await tester.tap(find.text('新建任务'));
     await tester.pumpAndSettle();
-    expect(find.text('确认派发').hitTestable(), findsOneWidget);
+    expect(find.text('交给 Skydive 执行').hitTestable(), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets(

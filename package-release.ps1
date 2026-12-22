@@ -12,10 +12,10 @@ $runner=$OutDir
 foreach($name in 'RelayConsole.exe','flutter_windows.dll','data'){
     Copy-Item -LiteralPath (Join-Path $runner $name) -Destination $app.FullName -Recurse
 }
-foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico','RelayCheck.exe','RelayTools.exe','relay.exe','SkydiveRelay.exe','PanelEncoder.exe','BRIDGE-LICENSE.txt'){
+foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico','DiveCueHost.exe','RelayTools.exe','relay.exe','SkydiveRelay.exe','PanelEncoder.exe','BRIDGE-LICENSE.txt'){
     Copy-Item -LiteralPath (Join-Path $OutDir $name) -Destination $app.FullName
 }
-foreach($name in 'relay.mjs','workflow.mjs','tray.mjs','history.mjs','history.html','mcp.mjs'){
+foreach($name in 'relay.mjs','workflow.mjs','library.mjs','tray.mjs','history.mjs','history.html','mcp.mjs'){
     Copy-Item -LiteralPath (Join-Path "$PSScriptRoot\relay" $name) -Destination $app.FullName
 }
 foreach($name in 'package.json','package-lock.json','README.md','LICENSE','Invoke-Relay.ps1','THIRD_PARTY.md','SECURITY.md'){
@@ -47,7 +47,7 @@ try{
         if(!(Test-Path -LiteralPath $required)){throw "Missing desktop component: $required"}
     }
     & .\node.exe --check .\tray.mjs
-    & .\node.exe --input-type=module -e "import {path} from './relay.mjs';import {createMcp} from './mcp.mjs';import {renderHistory} from './history.mjs';import {resolve} from 'node:path';import {existsSync} from 'node:fs';if(path!==resolve('RelayCheck.exe')||!existsSync(path)||!renderHistory([]).includes('html'))throw Error('paths');await createMcp().close();console.log('Portable smoke OK')"
+    & .\node.exe --input-type=module -e "import {path} from './relay.mjs';import {createMcp} from './mcp.mjs';import {renderHistory} from './history.mjs';import {resolve} from 'node:path';import {existsSync} from 'node:fs';if(path!==resolve('DiveCueHost.exe')||!existsSync(path)||!renderHistory([]).includes('html'))throw Error('paths');await createMcp().close();console.log('Portable smoke OK')"
     if($LASTEXITCODE){throw 'Relocation failed'}
 }finally{Pop-Location}
 Copy-Item -LiteralPath $zip -Destination $dest.FullName -Force

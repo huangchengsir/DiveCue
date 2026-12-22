@@ -26,7 +26,9 @@ class _ReplayViewState extends State<ReplayView> {
   static const channel = MethodChannel('divecue/replay');
   final clock = Stopwatch();
   Timer? timer;
-  int? texture;
+  int? session;
+  ui.Image? frame;
+  final opening = Stopwatch()..start();
   String issue = '';
   int total = 0, base = 0, position = 0, decoded = -1;
   double ratio = 16 / 9, speed = 1;
@@ -47,9 +49,12 @@ class _ReplayViewState extends State<ReplayView> {
 
   Future<void> init() async {
     try {
-      texture = await channel.invokeMethod<int>('open', widget.file);
-      if (!mounted) return;
-      if (texture == null) throw StateError('unavailable');
+      session = await channel.invokeMethod<int>('open', widget.file);
+      if (!mounted) {
+        release();
+        return;
+      }
+      if (session == null) throw StateError('unavailable');
       timer = Timer.periodic(const Duration(milliseconds: 65), (_) => tick());
       tick();
     } catch (e) {
@@ -77,12 +82,33 @@ class _ReplayViewState extends State<ReplayView> {
     }
     pending = true;
     try {
-      final result = (await channel.invokeListMethod<dynamic>(
-        'frame',
+      final result = (await channel.invokeListMethod<dynamic>('frame', [
+        session,
         target,
-      ))!;
+      ]))!;
       if (!mounted) return;
-      if (result[0] >= 0) {
+      if (result.length == 6) {
+        final ready = Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          result[5],
+          result[3],
+          result[4],
+          ui.PixelFormat.rgba8888,
+          ready.complete,
+        );
+        final image = await ready.future;
+        if (!mounted) {
+          image.dispose();
+          return;
+        }
+        final old = frame;
+        frame = image;
+        old?.dispose();
+      }
+      if (frame == null && opening.elapsed.inSeconds > 10) {
+        throw TimeoutException('open');
+      }
+      if (result[0] >= 0 && frame != null) {
         setState(() {
           if (decoded < 0 && playing) clock.start();
           decoded = result[0];
@@ -127,6 +153,15 @@ class _ReplayViewState extends State<ReplayView> {
     tick();
   }
 
+  void release() {
+    if (session != null) {
+      unawaited(
+        channel.invokeMethod<void>('close', session).catchError((Object _) {}),
+      );
+    }
+    session = null;
+  }
+
   void dismiss() {
     if (widget.standalone) {
       SystemNavigator.pop();
@@ -139,7 +174,8 @@ class _ReplayViewState extends State<ReplayView> {
   void dispose() {
     timer?.cancel();
     clock.stop();
-    unawaited(channel.invokeMethod<void>('close').catchError((Object _) {}));
+    frame?.dispose();
+    release();
     super.dispose();
   }
 
@@ -376,7 +412,12 @@ class _ReplayViewState extends State<ReplayView> {
                                     child: Stack(
                                       fit: StackFit.expand,
                                       children: [
-                                        Texture(textureId: texture!),
+                                        RawImage(
+                                          key: const ValueKey('replayImage'),
+                                          image: frame,
+                                          fit: BoxFit.contain,
+                                          filterQuality: FilterQuality.low,
+                                        ),
                                         IgnorePointer(
                                           child: AnimatedOpacity(
                                             opacity: playing || dragging
@@ -433,4 +474,75 @@ class _ReplayViewState extends State<ReplayView> {
       ),
     );
   }
+}
+
+// Optional playback diagnostic for an isolated --replay process. Exercises the
+// same modal, engine channel and pixel upload as history. No user data logged.
+class ReplayCheck extends StatefulWidget {
+  const ReplayCheck({super.key, required this.file});
+  final String file;
+  @override
+  State<ReplayCheck> createState() => _ReplayCheckState();
+}
+
+class _ReplayCheckState extends State<ReplayCheck> {
+  final navigator = GlobalKey<NavigatorState>();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      check();
+    });
+  }
+
+  Future<void> check() async {
+    try {
+      for (int cycle = 0; cycle < 2; cycle++) {
+        final key = GlobalKey<_ReplayViewState>();
+        final overlay = navigator.currentState!.overlay!;
+        if (!overlay.mounted) exit(26);
+        final dialog = showDialog<void>(
+          context: overlay.context,
+          builder: (_) =>
+              ReplayView(key: key, file: widget.file, title: 'Playback check'),
+        );
+        Future<void> waitFor(
+          bool Function(_ReplayViewState) ready,
+          int code,
+        ) async {
+          for (int i = 0; i < 200; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            final state = key.currentState;
+            if (state == null) continue;
+            if (state.failed) exit(10 + code);
+            if (ready(state)) return;
+          }
+          exit(20 + code);
+        }
+
+        await waitFor(
+          (s) => s.decoded >= 0 && s.frame != null && s.frame!.width > 0,
+          1,
+        );
+        final view = key.currentState!;
+        if (view.playing) view.toggle();
+        final end = view.total;
+        view.jump(end);
+        await waitFor((s) => s.decoded >= end - 201, 2);
+        view.jump(-end);
+        await waitFor((s) => s.decoded == 0, 3);
+        view.dismiss();
+        await dialog;
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        if (key.currentState != null) exit(24);
+      }
+      exit(0);
+    } catch (_) {
+      exit(25);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      MaterialApp(navigatorKey: navigator, home: const Scaffold());
 }

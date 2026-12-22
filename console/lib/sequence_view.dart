@@ -15,12 +15,12 @@ extension _NodeLook on FlowNode {
       ? Icons.call_split_rounded
       : desktop
       ? Icons.desktop_windows_outlined
-      : Icons.chat_bubble_outline_rounded;
+      : Icons.data_object;
   String get kindTitle => branch
       ? '条件分支'
       : desktop
       ? '桌面执行'
-      : '文字问答';
+      : '输入数据';
   String get summary => branch
       ? (rules.length == 1
             ? rules.first.summary
@@ -34,6 +34,69 @@ extension _NodeLook on FlowNode {
 
 // Retain structure and positions while navigating. Never retain real receipts.
 class FlowDraft {
+  FlowDraft();
+  RowData? row;
+  FlowDraft.load(RowData saved) {
+    row = saved;
+    final list = (saved['task']['nodes'] as List).cast<RowData>();
+    flow = TaskFlow([
+      for (final n in list)
+        FlowNode(
+          n['id'],
+          FlowKind.values.byName(n['kind']),
+          n['name'],
+          tool: n['tool'],
+          prompt: n['prompt'] ?? '',
+          sample: n['tool'] == null ? n['prompt'] ?? '' : '',
+          input: n['input'],
+          next: n['next'],
+          otherwise: n['otherwise'],
+          all: n['all'] ?? true,
+          exact: n['exact'] ?? false,
+          rules: [
+            for (final r in n['rules'] as List? ?? [])
+              FlowRule(
+                r['source'],
+                op: Comparison.values.byName(r['op']),
+                value: r['value'],
+              ),
+          ],
+        ),
+    ]);
+    selected = flow.nodes.first.id;
+    serial = flow.nodes.map((n) => n.id).reduce(math.max);
+    example = false;
+    if (list.every((n) => n['x'] != null && n['y'] != null)) {
+      for (final n in list) {
+        positions[n['id']] = Offset(n['x'].toDouble(), n['y'].toDouble());
+      }
+    }
+  }
+  List<RowData> encode() => [
+    for (final n in flow.nodes)
+      {
+        'id': n.id,
+        'kind': n.kind.name,
+        'name': n.name,
+        if (!n.branch) 'prompt': n.prompt,
+        if (n.tool != null) 'tool': n.tool,
+        if (n.input != null) 'input': n.input,
+        if (n.next != null) 'next': n.next,
+        if (n.otherwise != null) 'otherwise': n.otherwise,
+        if (positions[n.id] != null) ...{
+          'x': positions[n.id]!.dx,
+          'y': positions[n.id]!.dy,
+        },
+        if (n.branch) ...{
+          'all': n.all,
+          'exact': n.exact,
+          'rules': [
+            for (final r in n.rules)
+              {'source': r.source, 'op': r.op.name, 'value': r.value},
+          ],
+        },
+      },
+  ];
   TaskFlow flow = TaskFlow.example();
   final positions = <int, Offset>{};
   int serial = 4, selected = 2;
@@ -46,12 +109,12 @@ class SequenceView extends StatefulWidget {
     this.draft,
     required this.client,
     required this.screen,
-    required this.panel,
+    this.library = false,
     required this.desktop,
   });
   final FlowDraft? draft;
   final RelayClient client;
-  final bool screen, panel, desktop;
+  final bool screen, library, desktop;
   @override
   State<SequenceView> createState() => _SequenceViewState();
 }
@@ -78,14 +141,73 @@ class _SequenceViewState extends State<SequenceView> {
   Size viewport = Size.zero;
   _Socket? wiring;
   Offset? cursor;
-  bool active = false, preview = false, panel = false;
-  late bool screen = widget.screen;
+  bool active = false, preview = false;
+  late bool screen = draft.row?['task']['record'] ?? widget.screen;
+  List<String> tools = [];
+  Future<void> loadTools() async {
+    try {
+      final data = await widget.client.invoke('studio', {'command': 'list'});
+      if (mounted) {
+        setState(() => tools = (data['names'] as List).cast<String>());
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> saveGraph() async {
+    final issue = flow.validate();
+    if (issue != null || !widget.library) {
+      setState(() => message = issue ?? '请启动带任务库的新版中转。');
+      return false;
+    }
+    final options = PlanOptions(draft.row);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: const Text('保存流程'),
+          scrollable: true,
+          content: SizedBox(
+            width: 430,
+            child: options.fields(() => update(() {}), false),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: options.valid ? () => Navigator.pop(c, true) : null,
+              child: const Text('保存到任务库'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || ok != true) return false;
+    setState(() => active = true);
+    try {
+      draft.row = await savePlan(widget.client, {
+        ...options.data(flow.nodes.first.title),
+        'record': screen,
+        'nodes': draft.encode(),
+      }, draft.row);
+      if (mounted) setState(() => message = '已保存到任务库');
+      return true;
+    } catch (e) {
+      if (mounted) setState(() => message = planError(e));
+      return false;
+    } finally {
+      if (mounted) setState(() => active = false);
+    }
+  }
+
   Sequence? run;
   String message = '';
-  bool get locked => run != null;
+  bool get locked => active || run != null;
   @override
   void initState() {
     super.initState();
+    if (widget.library) loadTools();
     if (positions.isEmpty) layout();
   }
 
@@ -209,7 +331,7 @@ class _SequenceViewState extends State<SequenceView> {
   void add(FlowKind kind) => edit(() {
     final from = selected;
     final n = FlowNode(++draft.serial, kind, switch (kind) {
-      FlowKind.ask => '新的问答',
+      FlowKind.input => '新的数据',
       FlowKind.condition => '新的条件',
       FlowKind.desktop => '桌面操作',
     });
@@ -265,11 +387,13 @@ class _SequenceViewState extends State<SequenceView> {
     );
     if (mounted && template != null) {
       edit(() {
+        draft.row = null;
+        screen = widget.screen;
         draft.serial = template;
         draft.example = template == 7;
         draft.flow = template == 7
             ? TaskFlow.branchExample(7)
-            : TaskFlow([FlowNode(1, FlowKind.ask, '起始问答')]);
+            : TaskFlow([FlowNode(1, FlowKind.input, '起始数据')]);
         selectNode(template == 7 ? flow.nodes[2] : flow.nodes.first);
         layout();
       });
@@ -297,7 +421,7 @@ class _SequenceViewState extends State<SequenceView> {
     if (simulate) {
       final inputs = flow.nodes.where(
         (n) =>
-            n.kind == FlowKind.ask &&
+            n.kind == FlowKind.input &&
             flow.nodes.any(
               (s) => s.input == n.id || s.rules.any((r) => r.source == n.id),
             ),
@@ -315,7 +439,7 @@ class _SequenceViewState extends State<SequenceView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '填写上游问答的模拟返回值。只在本地判断路径，不会派发任务或操作桌面。',
+                    '填写上游数据的模拟返回值。只在本地判断路径，不会派发任务或操作桌面。',
                     style: type(13, color: muted),
                   ),
                   for (final n in inputs) ...[
@@ -325,7 +449,7 @@ class _SequenceViewState extends State<SequenceView> {
                       onChanged: (s) => samples[n.id] = s,
                       decoration: InputDecoration(
                         labelText: n.label,
-                        hintText: '模拟回答',
+                        hintText: '模拟数据',
                       ),
                     ),
                   ],
@@ -354,7 +478,7 @@ class _SequenceViewState extends State<SequenceView> {
           .where((s) => s.desktop)
           .map((s) => '${s.label}\n${s.prompt}')
           .join('\n\n');
-      final notice = screen ? '将录制全部屏幕和通知。' : '本次不录桌面。';
+      final notice = screen && widget.screen ? '将录制全部屏幕和通知。' : '本次不录桌面。';
       final ok = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
@@ -379,11 +503,12 @@ class _SequenceViewState extends State<SequenceView> {
       if (!mounted || ok != true) return;
     }
 
+    if (!simulate && (!await saveGraph() || !mounted)) return;
     final seq = Sequence(
       widget.client,
       flow,
       screen: screen,
-      panel: panel,
+      row: draft.row,
       event: (i, status, id, answer) {
         if (!mounted) return;
         setState(() {
@@ -409,7 +534,7 @@ class _SequenceViewState extends State<SequenceView> {
       final result = await seq.run(preview: simulate);
       if (mounted) setState(() => message = result);
     } catch (_) {
-      if (mounted) setState(() => message = '未能确认中转状态，已停止后续步骤');
+      if (mounted) setState(() => message = '未能确认中转状态，已停止跟踪');
     } finally {
       if (mounted) {
         setState(() {
@@ -609,7 +734,7 @@ class _SequenceViewState extends State<SequenceView> {
                             ),
                             gap(6),
                             pointer(
-                              '回答来源',
+                              '数据来源',
                               inputs,
                               r.source,
                               (v) => r.source = v,
@@ -679,48 +804,64 @@ class _SequenceViewState extends State<SequenceView> {
                     ),
                   ] else ...[
                     gap(16),
-                    field(
-                      n.desktop ? '桌面指令' : '问题内容',
-                      n.prompt,
-                      (s) => n.prompt = s,
-                      lines: n.desktop ? 1 : 4,
-                      max: n.desktop ? 700 : 500,
-                    ),
-                    if (!n.desktop && n != flow.nodes.first)
-                      pointer(
-                        '附带回答',
-                        inputs,
-                        n.input,
-                        (v) => n.input = v,
-                        none: '不附带',
+                    if (!n.desktop) ...[
+                      StudioChoice(
+                        label: '数据来源',
+                        current: n.tool ?? '固定值',
+                        options: ['固定值', ...tools],
+                        select: locked
+                            ? null
+                            : (v) => edit(() {
+                                n.tool = v == '固定值' ? null : v;
+                                n.input = null;
+                                if (n.prompt.isEmpty) n.prompt = 'A1';
+                                n.sample = '';
+                              }),
                       ),
-                    if (n.desktop)
-                      Text(
-                        '桌面指令需在运行前确认，完成后停下核对。',
-                        style: type(12, color: muted),
+                      if (tools.isEmpty)
+                        TextButton(
+                          onPressed: loadTools,
+                          child: const Text('在接口调试中保存查询后，点此刷新'),
+                        ),
+                      if (n.tool != null && n != flow.nodes.first)
+                        pointer(
+                          '参数来源',
+                          inputs,
+                          n.input,
+                          (v) => n.input = v,
+                          none: '手动填写',
+                        ),
+                      gap(12),
+                    ],
+                    if (n.input == null)
+                      field(
+                        n.desktop
+                            ? '桌面指令'
+                            : n.tool == null
+                            ? '固定值'
+                            : '查询参数',
+                        n.prompt,
+                        (s) {
+                          n.prompt = s;
+                          if (n.tool == null) n.sample = s;
+                        },
+                        lines: n.desktop ? 3 : 1,
+                        max: 700,
                       ),
-                    if (n.desktop || widget.panel)
+                    if (n.desktop) ...[
+                      Text('采用固定指令。桌面操作后停下核对。', style: type(12, color: muted)),
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
                         title: Text(
-                          n.desktop
-                              ? (widget.screen
-                                    ? '录制所有桌面步骤，含全部屏幕和通知'
-                                    : '桌面录屏已关闭')
-                              : '录制所有问答面板，包含正文',
+                          widget.screen ? '录制所有桌面步骤，含全部屏幕和通知' : '桌面录屏已关闭',
                         ),
-                        value: n.desktop ? screen : panel,
-                        onChanged: locked || (n.desktop && !widget.screen)
+                        value: screen && widget.screen,
+                        onChanged: locked || !widget.screen
                             ? null
-                            : (v) => edit(() {
-                                if (n.desktop) {
-                                  screen = v!;
-                                } else {
-                                  panel = v!;
-                                }
-                              }),
+                            : (v) => edit(() => screen = v!),
                       ),
+                    ],
                   ],
                   if (!n.desktop) ...[
                     section(n.branch ? '分支去向' : '执行后'),
@@ -896,7 +1037,7 @@ class _SequenceViewState extends State<SequenceView> {
                           const Spacer(),
                           txt(
                             preview &&
-                                    t?.status == '模拟回答' &&
+                                    t?.status == '模拟数据' &&
                                     n.sample.isNotEmpty
                                 ? '模拟返回  ·  ${n.sample}'
                                 : t?.status ??
@@ -1110,7 +1251,7 @@ class _SequenceViewState extends State<SequenceView> {
                     ),
                     label: txt(
                       switch (k) {
-                        FlowKind.ask => '问答',
+                        FlowKind.input => '数据',
                         FlowKind.condition => '条件',
                         FlowKind.desktop => '桌面',
                       },
@@ -1206,8 +1347,9 @@ class _SequenceViewState extends State<SequenceView> {
         toolbarHeight: 66,
         title: Row(
           children: [
-            txt('流程画布', 19, ink, FontWeight.bold),
-            gap(14),
+            if (MediaQuery.sizeOf(context).width > 620)
+              txt('流程画布', 19, ink, FontWeight.bold),
+            if (MediaQuery.sizeOf(context).width > 620) gap(14),
             Expanded(
               child: txt(
                 '${draft.example ? "示例 · " : ""}${flow.nodes.length} 个节点',
@@ -1230,13 +1372,19 @@ class _SequenceViewState extends State<SequenceView> {
             ),
           ),
           gap(8),
-          if (active)
+          if (active && run == null)
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(),
+            )
+          else if (active)
             OutlinedButton(
               onPressed: run!.stopped
                   ? null
                   : () => setState(() {
                       run!.stopped = true;
-                      message = '当前任务将继续，后续步骤已停止';
+                      message = '托盘继续执行，请到执行记录查看结果';
                     }),
               child: const Text('停止后续步骤'),
             )
@@ -1251,6 +1399,15 @@ class _SequenceViewState extends State<SequenceView> {
               child: const Text('查看执行记录'),
             ),
           ] else ...[
+            IconButton(
+              tooltip: '保存流程',
+              onPressed: saveGraph,
+              icon: const Icon(
+                Icons.bookmark_add_outlined,
+                color: indigo,
+                size: 20,
+              ),
+            ),
             OutlinedButton.icon(
               onPressed: () => start(simulate: true),
               icon: const Icon(Icons.route_outlined, size: 17),
@@ -1360,7 +1517,7 @@ class _FlowLines extends CustomPainter {
         final state = trace[n.id]?.status;
         final taken = n.branch
             ? state == (alt ? '不满足' : '满足')
-            : state == '已核验' || state == '模拟回答';
+            : state == '已核验' || state == '模拟数据';
         if (to != null) {
           final b = positions[to]! + const Offset(-6, _tileH / 2);
           draw(

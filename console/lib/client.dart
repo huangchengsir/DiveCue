@@ -16,8 +16,11 @@ class DispatchRejected implements Exception {
 
 Exception relayError(String cmd, String stderr) {
   final code = stderr.trim();
-  if (cmd == 'submit-ui' || cmd == 'desktop') {
+  if (cmd == 'library' || cmd == 'desktop') {
     final reason = switch (code) {
+      'RELAY_ERROR http_409 plan_changed' => '任务已被修改，请刷新任务库后再试。',
+      'RELAY_ERROR http_404 not_found' => '任务已删除，请刷新任务库。',
+      'RELAY_ERROR http_503 library_unavailable' => '无法写入本机任务库，请检查磁盘。',
       'RELAY_ERROR http_409 desktop_busy' => '当前有任务正在执行，请等待桌面空闲后再提交。',
       'RELAY_ERROR http_429 queue_full' => '等待队列已满，请等队列腾出位置后再提交。',
       'RELAY_ERROR http_503 skydive_missing' => '未检测到 Skydive，请先打开官方客户端。',

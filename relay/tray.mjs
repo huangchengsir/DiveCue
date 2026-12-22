@@ -19,7 +19,15 @@ function resolveTool(name){
   return createHash('sha256').update(bytes).digest('hex');
 }
 const worker=spawn(path,['--tray'],{stdio:['pipe','pipe','inherit'],windowsHide:true});
-const service=await start(worker,undefined,{resident:true,desktop:true,record,resolveTool,queryTool:querySavedTool});
+let service;
+try{
+  service=await start(worker,undefined,{resident:true,desktop:true,libraryFile:join(root,'tasks.sqlite'),record,resolveTool,queryTool:querySavedTool});
+}catch{
+  worker.stdin.end();
+  record.close();
+  console.error('Cannot start task service');
+  process.exit(21);
+}
 const close=()=>service.close();
 process.once('SIGINT',close);
 process.once('SIGTERM',close);

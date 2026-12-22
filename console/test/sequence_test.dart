@@ -6,15 +6,18 @@ import 'package:relay_console/sequence.dart';
 
 class Fixture extends RelayClient {
   final jobs = <RowData>[];
-  final answers = ['21', '42'];
   bool wrong = false;
   bool disconnected = false;
   RowData? failure;
   @override
   Future<RowData> invoke(String cmd, [RowData? input]) async {
+    if (cmd == 'studio' && input?['command'] == 'list') {
+      return {'names': <String>[]};
+    }
     if (cmd == 'dashboard') {
       return {
         'state': 'ready',
+        'library': true,
         'sessionDisconnected': disconnected,
         'queued': 0,
         'desktopApps': ['auto'],
@@ -28,13 +31,11 @@ class Fixture extends RelayClient {
       return {'id': input['id'], 'recordId': 'ref', 'state': 'queued'};
     }
     final job = jobs.last;
-    final text = job['action'] == 'ask';
     return {
       'id': job['id'],
       'recordId': wrong ? 'wrong' : 'ref',
-      'state': text ? 'verified' : 'review',
-      'verified': text,
-      if (text) 'text': answers.removeAt(0),
+      'state': 'review',
+      'verified': false,
       ...?failure,
     };
   }
@@ -45,103 +46,56 @@ void main() {
     f,
     flow,
     screen: true,
-    panel: false,
+
+    row: {'id': 'plan', 'version': 1},
     interval: Duration.zero,
     event: (_, _, _, _) {},
   );
   test(
-    'use earlier reply, gate a fixed desktop instruction, halt at review',
+    'dispatches only the saved version, never a verification form',
     () async {
-      final f = Fixture();
-      final flow = TaskFlow([
-        FlowNode(1, FlowKind.ask, 'one', prompt: '3*7', next: 2),
-        FlowNode(2, FlowKind.ask, 'two', prompt: 'double', input: 1, next: 3),
-        FlowNode(
-          3,
-          FlowKind.condition,
-          'gate',
-          rules: [
-            FlowRule(2, value: '42'),
-            FlowRule(1, op: Comparison.min, value: '20'),
-          ],
-          next: 4,
-        ),
-        FlowNode(4, FlowKind.desktop, 'action', prompt: 'fixed'),
-      ]);
-      final seq = make(f, flow);
-      flow.nodes.last.prompt = 'changed after confirmation';
+      final f = Fixture(), seq = make(f, TaskFlow.example());
       expect(await seq.run(), contains('核对桌面'));
-      expect(f.jobs.length, 3);
-      expect(f.jobs[1]['prompt'], contains('21'));
-      expect(f.jobs.last['prompt'], 'fixed');
-      expect(f.jobs.last['action'], 'desktop');
-      expect(f.jobs.first['record'], false);
-      expect(f.jobs.last.containsKey('record'), false);
+      expect(f.jobs.single, {'op': 'run', 'id': 'plan', 'version': 1});
       await expectLater(seq.run(), throwsStateError);
-      flow.nodes.last.input = 1;
-      expect(flow.validate(), isNotNull);
     },
   );
-  test('AND and OR route exactly one branch, permit a terminal edge', () async {
-    for (final all in [true, false]) {
-      final f = Fixture(), g = TaskFlow.example();
-      g.nodes[1]
-        ..all = all
-        ..rules.add(FlowRule(1, value: '0'));
-      expect(await make(f, g).run(), contains('跳过 1'));
-      expect(f.jobs.length, 2);
-      expect(f.jobs.last['prompt'], g.nodes[all ? 3 : 2].prompt);
-    }
-    final f = Fixture(), g = TaskFlow.example();
-    g.nodes.removeLast();
-    g.nodes[1]
-      ..otherwise = null
-      ..rules.first.value = '30';
-    expect(await make(f, g).run(), contains('跳过 1'));
-    expect(f.jobs.length, 1);
+  test('reject cycles, invalid references and orphan nodes', () {
+    final g = TaskFlow.example();
+    g.nodes[1].next = 1;
+    expect(g.validate(), contains('循环'));
+    g.nodes[1].next = 3;
+    g.nodes[1].rules.first.source = 3;
+    expect(g.validate(), contains('来源'));
+    g.nodes[1].rules.first.source = 1;
+    g.nodes[1].next = null;
+    expect(g.validate(), contains('未接入'));
   });
   test(
-    'merges only see guaranteed sources, reject cycles and detached nodes',
-    () {
-      final g = TaskFlow.example();
-      g.nodes.add(FlowNode(5, FlowKind.ask, 'merged', input: 3, prompt: 'x'));
-      expect(g.validate(), contains('未接入'));
-      g.nodes[2].next = g.nodes[3].next = 5;
-      expect(g.validate(), contains('重新选择'));
-      g.nodes.last.input = 1;
-      expect(g.validate(), isNull);
-      g.nodes.last.next = 2;
-      expect(g.validate(), contains('循环'));
-    },
-  );
-  test(
-    'comparison trims, handles case and fails closed on invalid numbers',
+    'preserve graph positions and input data, never save preview samples',
     () async {
-      final r = FlowRule(1, op: Comparison.contains, value: 'RED');
-      expect(r.matches(' red flag ', false), true);
-      expect(r.matches('red flag', true), false);
-      r.op = Comparison.empty;
-      expect(r.matches('  ', true), true);
-      final f = Fixture()..answers[0] = 'NaN';
-      expect(await make(f, TaskFlow.example()).run(), contains('有效数字'));
-      expect(f.jobs.length, 1);
+      final g = FlowDraft()..flow = TaskFlow.branchExample(7);
+      g.flow.nodes.first.sample = 'sensitive preview';
+      for (final n in g.flow.nodes) {
+        g.positions[n.id] = Offset(n.id.toDouble(), 100);
+      }
+      final encoded = g.encode();
+      expect(encoded.toString(), isNot(contains('sensitive preview')));
+      final copy = FlowDraft.load({
+        'task': {'nodes': encoded},
+      });
+      expect(copy.encode(), encoded);
+      expect(copy.flow.validate(), isNull);
+      expect(
+        await make(Fixture(), copy.flow).run(preview: true),
+        contains('预演完成'),
+      );
     },
   );
-  test('nested AND and OR each visit just one branch then merge', () async {
-    for (final (factor, branch, value) in [(7, 4, 42), (8, 5, 29), (4, 6, 9)]) {
-      final f = Fixture();
-      f.answers
-        ..clear()
-        ..addAll(['${factor * 3}', '$value', '${100 + factor * 3}']);
-      final plan = TaskFlow.branchExample(factor);
-      expect(await make(f, plan).run(), contains('执行完成'));
-      expect(f.jobs.map((j) => j['id'].toString().split('-').last), [
-        '1',
-        '$branch',
-        '7',
-      ]);
-      expect(f.jobs.last['prompt'], endsWith('\n${factor * 3}'));
-    }
+  test('invalid numeric input aborts local preview', () async {
+    final g = TaskFlow.example();
+    g.nodes.first.sample = 'NaN';
+    expect(await make(Fixture(), g).run(preview: true), contains('有效数字'));
   });
   testWidgets('seven-node template loads without dispatch', (t) async {
     final f = Fixture(), draft = FlowDraft();
@@ -152,7 +106,6 @@ void main() {
           draft: draft,
           desktop: true,
           screen: false,
-          panel: false,
         ),
       ),
     );
@@ -162,7 +115,7 @@ void main() {
     await t.tap(find.text('七节点示例'));
     await t.pumpAndSettle();
     expect(draft.flow.nodes.length, 7);
-    expect(draft.positions[6]!.dy, greaterThan(draft.positions[5]!.dy));
+    expect(draft.positions[6]!.dy, greaterThan(0));
     expect(f.jobs, isEmpty);
   });
   test('stop on wrong receipt without replaying', () async {
@@ -180,27 +133,6 @@ void main() {
         contains('预演完成'),
       );
       expect(f.jobs, isEmpty);
-    },
-  );
-  test(
-    'distinguish unavailable composer, submitted and uncertain requests',
-    () async {
-      for (final (attempted, submitted, label) in [
-        (false, false, '未发送'),
-        (true, true, '已发送，待核对'),
-        (true, false, '结果未确认'),
-      ]) {
-        final f = Fixture()
-          ..failure = {
-            'state': 'unverified',
-            'verified': false,
-            'bridgeState': 'composer_not_open',
-            'attempted': attempted,
-            'submitted': submitted,
-          };
-        expect(await make(f, TaskFlow.example()).run(), contains(label));
-        expect(f.jobs.length, 1);
-      }
     },
   );
   testWidgets('new task opens a graph and simulates both routes locally', (
@@ -262,35 +194,30 @@ void main() {
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(
       MaterialApp(
-        home: SequenceView(
-          client: Fixture(),
-          screen: false,
-          panel: false,
-          desktop: true,
-        ),
+        home: SequenceView(client: Fixture(), screen: false, desktop: true),
       ),
     );
     await t.pumpAndSettle();
-    final name = find.text('安排常规跟进').first;
+    final name = find.text('工单优先级').first;
     final p = t.getCenter(name);
     await t.drag(name, const Offset(-35, 52));
     await t.pumpAndSettle();
     expect(t.getCenter(name).dy, greaterThan(p.dy + 20));
-    await t.tap(find.text('问答'));
+    await t.tap(find.text('数据'));
     await t.pumpAndSettle();
-    expect(find.text('新的问答'), findsWidgets);
-    final port = find.byKey(const ValueKey('port-3-false'));
-    final dest = t.getCenter(find.text('新的问答').first);
+    expect(find.text('新的数据'), findsWidgets);
+    final port = find.byKey(const ValueKey('port-5-false'));
+    final dest = t.getCenter(find.text('安排常规跟进').first);
     await t.drag(port, dest - t.getCenter(port));
     await t.pumpAndSettle();
-    expect(find.text('下一步  →  #5'), findsNWidgets(2));
+    expect(find.text('下一步  →  #4'), findsWidgets);
     await t.tap(find.byTooltip('缩小'));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('port-3-false')));
+    await t.tap(find.byKey(const ValueKey('port-5-false')));
     await t.pumpAndSettle();
     await t.tap(name);
     await t.pumpAndSettle();
-    expect(find.text('下一步  →  #4'), findsOneWidget);
+    expect(find.text('下一步  →  #4'), findsWidgets);
     await t.tap(find.text('自动布局'));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);

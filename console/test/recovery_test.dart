@@ -17,7 +17,7 @@ class TextFixture extends Mock {
   @override
   Future<RowData> invoke(String cmd, [RowData? input]) async {
     if (cmd.startsWith('play ')) played.add(cmd);
-    if (cmd == 'submit-ui') {
+    if (cmd == 'desktop') {
       ids.add(input!['id']);
       if (refusal != null) throw relayError(cmd, 'RELAY_ERROR $refusal');
     }
@@ -39,7 +39,7 @@ class WorkflowFixture extends StudioFixture {
       };
     }
     final data = await super.invoke(cmd, input);
-    if (cmd == 'submit-ui') {
+    if (cmd == 'desktop') {
       if (failure.isNotEmpty) throw relayError(cmd, 'RELAY_ERROR $failure');
       data['recordId'] = 'key-a';
     }
@@ -72,6 +72,7 @@ Future<void> startFlow(WidgetTester t, WorkflowFixture client) async {
 void main() {
   void mockPlayback(WidgetTester t, String clip) {
     const ch = MethodChannel('divecue/replay');
+    bool first = true;
     final messenger = t.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(ch, (call) async {
       if (call.method == 'open') {
@@ -79,7 +80,22 @@ void main() {
         return 42;
       }
       if (call.method == 'frame') {
-        return [(call.arguments as int).clamp(0, 22000), 22200, 16 / 9];
+        if (!first) {
+          return [
+            ((call.arguments as List).last as int).clamp(0, 22000),
+            22200,
+            16 / 9,
+          ];
+        }
+        first = false;
+        return [
+          ((call.arguments as List).last as int).clamp(0, 22000),
+          22200,
+          16 / 9,
+          1,
+          1,
+          Uint8List.fromList([23, 100, 220, 255]),
+        ];
       }
       return null;
     });
@@ -96,7 +112,7 @@ void main() {
       'http_429 queue_full',
     ]) {
       expect(
-        relayError('submit-ui', 'RELAY_ERROR $reason\r\n'),
+        relayError('desktop', 'RELAY_ERROR $reason\r\n'),
         isA<DispatchRejected>(),
       );
     }
@@ -108,7 +124,7 @@ void main() {
       'http_503',
     ]) {
       expect(
-        relayError('submit-ui', 'RELAY_ERROR $reason'),
+        relayError('desktop', 'RELAY_ERROR $reason'),
         isNot(isA<DispatchRejected>()),
       );
     }
@@ -127,11 +143,11 @@ void main() {
       await tap(t, find.text('新建任务'));
       await t.enterText(find.byType(TextField), '测试内容');
       await t.pump();
-      await tap(t, find.text('确认派发'));
+      await tap(t, find.text('交给 Skydive 执行'));
       expect(find.textContaining('等待队列已满'), findsOneWidget);
       expect(find.text('测试内容'), findsOneWidget);
       client.refusal = null;
-      await tap(t, find.text('确认派发'));
+      await tap(t, find.text('交给 Skydive 执行'));
       expect(client.ids.length, 2);
       expect(client.ids.toSet().length, 1);
       expect(find.text('等待队列'), findsOneWidget);
@@ -148,7 +164,7 @@ void main() {
       await tap(t, find.text('新建任务'));
       await t.enterText(find.byType(TextField), '任务');
       await t.pump();
-      await tap(t, find.text('确认派发'));
+      await tap(t, find.text('交给 Skydive 执行'));
       await t.pump(const Duration(seconds: 3));
       expect(
         t.widget<TextField>(find.byType(TextField)).controller!.text,
@@ -257,8 +273,18 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 350));
     await t.pump(const Duration(milliseconds: 150));
+    for (
+      int i = 0;
+      i < 20 && find.byKey(const ValueKey('replayImage')).evaluate().isEmpty;
+      i++
+    ) {
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await t.pump(const Duration(milliseconds: 70));
+    }
     expect(client.played, isEmpty);
-    expect(find.byType(Texture), findsOneWidget);
+    expect(find.byKey(const ValueKey('replayImage')), findsOneWidget);
     await t.tap(find.byTooltip('暂停'));
     await t.pumpAndSettle();
     expect(find.byTooltip('播放'), findsOneWidget);

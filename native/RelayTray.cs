@@ -29,7 +29,7 @@ internal sealed class RelayTray : IDisposable {
         catch(Exception){icon.ShowBalloonTip(4000,"启动失败","请检查发行包中文件是否齐全。",ToolTipIcon.Warning);}
     }
     internal void ReportSkydive(){
-        if(!disposed)emit("SKYDIVE "+RelayClient.ProbeSkydive());
+        if(!disposed)emit("SKYDIVE "+(RelayClient.SessionDisconnected()?"unknown":RelayClient.ProbeSkydive()));
     }
     async void Refresh(){
         if(disposed||polling)return;
@@ -43,7 +43,6 @@ internal sealed class RelayTray : IDisposable {
             bool busy=h.ContainsKey("active");
             ready=phase=="ready"||phase=="paused";
             paused=phase=="paused";draining=phase=="draining"||phase=="stopped";
-            recording.Checked=Recording;
             desktopRecording.Checked=DesktopRecording;
             string detection=Convert.ToString(h["skydiveStatus"]);
             bool blocked=detection!="running";
@@ -84,7 +83,6 @@ internal sealed class RelayTray : IDisposable {
         activeScreen.StopFrames(false);
         Status("已停止录屏 · 任务继续执行");
     }
-    readonly ToolStripMenuItem recording=new ToolStripMenuItem("录制任务面板（含正文）"){CheckOnClick=true};
     internal RelayTray(string config,Action<string> send) {
         emit=send;
         var parts=config.Split(' ');
@@ -121,16 +119,6 @@ internal sealed class RelayTray : IDisposable {
         connect.DropDownItems.Add("复制 WebSocket 地址",null,(s,e)=>Copy(parts[1].Replace("http:","ws:")+"/ws"));
         connect.DropDownItems.Add("复制本次访问密钥",null,(s,e)=>Copy(parts[2]));
         menu.Items.Add(connect);
-        string disabled=Path.Combine(dir,"recording.off");
-        recording.Checked=Recording;
-        recording.Click+=(s,e)=>{
-            try{
-                if(recording.Checked)File.Delete(disabled);else File.WriteAllText(disabled,"off");
-                recording.Checked=Recording;
-                Status(Recording?"后续任务将录制面板":"已关闭面板录像");
-            }catch(Exception){recording.Checked=Recording;Status("无法保存录像设置");}
-        };
-        menu.Items.Add(recording);
         desktopRecording.Checked=DesktopRecording;
         desktopRecording.Click+=(s,e)=>{
             try{

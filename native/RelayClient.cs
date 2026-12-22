@@ -67,7 +67,7 @@ internal static class RelayClient {
         var req=(HttpWebRequest)WebRequest.Create(url+path);
         req.Proxy=null;req.AllowAutoRedirect=false;req.Timeout=5000;req.ReadWriteTimeout=5000;
         req.Headers["Authorization"]="Bearer "+key;
-        if(path=="/dashboard"||path=="/control"||path=="/desktop"){
+        if(path=="/dashboard"||path=="/control"||path=="/desktop"||path=="/library"){
             if(control==null)throw new InvalidDataException();
             req.Headers["X-Relay-Control"]=control;
         }
@@ -80,6 +80,20 @@ internal static class RelayClient {
         }
         using(var response=req.GetResponse())
         using(var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8))return reader.ReadToEnd();
+    }
+    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
+    static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int info, out IntPtr data, out int bytes);
+    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
+    static extern void WTSFreeMemory(IntPtr data);
+    // A disconnected RDP session can still have a running Skydive process.
+    // Report only a positive disconnect. A failed query is not proof of one.
+    internal static bool SessionDisconnected(){
+        const int WTSConnectState=8, WTSDisconnected=4;
+        IntPtr data;
+        int bytes;
+        if(!WTSQuerySessionInformationW(IntPtr.Zero,uint.MaxValue,WTSConnectState,out data,out bytes))return false;
+        try{return bytes>=4 && data!=IntPtr.Zero && System.Runtime.InteropServices.Marshal.ReadInt32(data)==WTSDisconnected;}
+        finally{WTSFreeMemory(data);}
     }
 #if TRAY
 #elif LAUNCHER
@@ -127,20 +141,6 @@ internal static class RelayClient {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay");
     static readonly string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     static string StartupCommand(){return "\""+Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SkydiveRelay.exe")+"\" --start";}
-    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
-    static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int info, out IntPtr data, out int bytes);
-    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
-    static extern void WTSFreeMemory(IntPtr data);
-    // A disconnected RDP session can still have a running Skydive process.
-    // Report only a positive disconnect. A failed query is not proof of one.
-    static bool SessionDisconnected(){
-        const int WTSConnectState=8, WTSDisconnected=4;
-        IntPtr data;
-        int bytes;
-        if(!WTSQuerySessionInformationW(IntPtr.Zero,uint.MaxValue,WTSConnectState,out data,out bytes))return false;
-        try{return bytes>=4 && data!=IntPtr.Zero && System.Runtime.InteropServices.Marshal.ReadInt32(data)==WTSDisconnected;}
-        finally{WTSFreeMemory(data);}
-    }
     static void LocalStatus(Dictionary<string,object> data){
         data["sessionDisconnected"]=SessionDisconnected();
         var dir=AppDomain.CurrentDomain.BaseDirectory;
@@ -219,12 +219,15 @@ internal static class RelayClient {
                 Console.WriteLine(Json.Serialize(data));return 0;
             }
             Connect();
-            if(args.Length==1 && args[0]=="control"){
+            if(args.Length==2 && args[0]=="trigger" && Regex.IsMatch(args[1],@"\A[a-f0-9]{24}\z")){
+                Console.WriteLine(Http("/trigger",Json.Serialize(new {id=args[1]})));return 0;
+            }
+            if(args.Length==1 && (args[0]=="library" || args[0]=="control")){
                 Console.InputEncoding=new UTF8Encoding(false,true);
-                var data=new char[512];
+                var data=new char[args[0]=="library"?131073:512];
                 int count=Console.In.ReadBlock(data,0,data.Length);
                 if(count==0||count==data.Length)return 2;
-                Console.WriteLine(Http("/control",new string(data,0,count)));
+                Console.WriteLine(Http("/"+args[0],new string(data,0,count)));
                 return 0;
             }
             if(args.Length==1 && args[0]=="health"){Console.WriteLine(Http("/health"));return 0;}
@@ -239,21 +242,7 @@ internal static class RelayClient {
             if(args.Length==2 && args[0]=="get" && Regex.IsMatch(args[1],@"\A[\w-]{1,40}\z")){
                 Console.WriteLine(Http("/tasks/"+args[1]));return 0;
             }
-            if(args.Length==2 && (args[0]=="ask"||args[0]=="submit")){
-                var id=Guid.NewGuid().ToString("N");
-                var result=Http("/tasks",Json.Serialize(new {id=id,action="ask",prompt=args[1]}));
-                if(args[0]=="submit"){Console.WriteLine(result);return 0;}
-                Console.Error.WriteLine("Task "+id);
-                var timer=Stopwatch.StartNew();
-                while(timer.Elapsed.TotalMinutes<5){
-                    var state=(string)Json.Deserialize<Dictionary<string,object>>(result)["state"];
-                    if(state!="queued"&&state!="running"){Console.WriteLine(result);return state=="verified"?0:1;}
-                    Thread.Sleep(500);
-                    result=Http("/tasks/"+id);
-                }
-                Console.WriteLine(result);return 2;
-            }
-            Console.Error.WriteLine("relay health | skydive | ask <prompt> | submit <prompt> | desktop < JSON-on-stdin | get <id>");return 2;
+            Console.Error.WriteLine("relay health | skydive | trigger <template-id> | desktop < JSON-on-stdin | get <id>");return 2;
         }catch(Exception e){Console.Error.WriteLine("RELAY_ERROR "+ErrorCode(e));return 1;}
     }
 #endif

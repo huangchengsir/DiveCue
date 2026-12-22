@@ -23,36 +23,10 @@ struct Frame {
   std::vector<uint8_t> rgba;
   size_t w, h;
 };
-struct Surface {
-  std::mutex lock;
-  std::shared_ptr<Frame> last;
-  const FlutterDesktopPixelBuffer* Read() {
-    std::lock_guard<std::mutex> guard(lock);
-    if (!last) return nullptr;
-    // Retain the underlying pixels for each upload, even across a seek.
-    struct Lease {
-      FlutterDesktopPixelBuffer buffer{};
-      std::shared_ptr<Frame> frame;
-    };
-    auto lease = new Lease();
-    lease->frame = last;
-    lease->buffer.buffer = last->rgba.data();
-    lease->buffer.width = last->w;
-    lease->buffer.height = last->h;
-    lease->buffer.release_context = lease;
-    lease->buffer.release_callback = [](void* context) {
-      delete static_cast<Lease*>(context);
-    };
-    return &lease->buffer;
-  }
-};
-
 class Replay final : public flutter::Plugin {
-  flutter::TextureRegistrar* textures_;
   flutter::MethodChannel<Value> channel_;
-  std::shared_ptr<flutter::TextureVariant> texture_;
-  std::shared_ptr<Surface> surface_;
-  int64_t id_ = -1;
+  std::shared_ptr<Frame> pending_;
+  int32_t session_ = 0;
   std::thread thread_;
   std::mutex mutex_;
   std::condition_variable wake_;
@@ -68,10 +42,7 @@ class Replay final : public flutter::Plugin {
       wake_.notify_one();
     }
     if (thread_.joinable()) thread_.join();
-    if (id_ >= 0) textures_->UnregisterTexture(id_, [keep = texture_] {});
-    id_ = -1;
-    texture_.reset();
-    surface_.reset();
+    pending_.reset();
   }
 
   bool Open(const std::string& file) {
@@ -85,11 +56,7 @@ class Replay final : public flutter::Plugin {
     DWORD attr = GetFileAttributesW(path.c_str());
     if (attr == INVALID_FILE_ATTRIBUTES || (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) return false;
     Close();
-    surface_ = std::make_shared<Surface>();
-    texture_ = std::make_shared<flutter::TextureVariant>(flutter::PixelBufferTexture(
-        [s = surface_](size_t, size_t) { return s->Read(); }));
-    id_ = textures_->RegisterTexture(texture_.get());
-    if (id_ < 0) return false;
+    ++session_;
     stop_ = false;status_ = S_OK;
     duration_ = requested_ = 0;
     position_ = -1;
@@ -98,7 +65,7 @@ class Replay final : public flutter::Plugin {
       if (SUCCEEDED(status)) {
         status = MFStartup(MF_VERSION);
         if (SUCCEEDED(status)) {
-          status = Decode(path);
+          try { status = Decode(path); } catch(...) { status=E_FAIL; }
           MFShutdown();
         }
         CoUninitialize();
@@ -201,39 +168,44 @@ class Replay final : public flutter::Plugin {
       }
       auto frame=std::make_shared<Frame>();
       CHECK_MF(Convert(sample.Get(),w,h,stride,*frame));
-      {
-        std::lock_guard<std::mutex> buffer(surface_->lock);
-        surface_->last=std::move(frame);
-      }
-      textures_->MarkTextureFrameAvailable(id_);
       guard.lock();
+      pending_=std::move(frame);
       previous=position_=pts;
     }
 #undef CHECK_MF
   }
  public:
   explicit Replay(flutter::PluginRegistrar* registrar)
-      : textures_(registrar->texture_registrar()),
-        channel_(registrar->messenger(),"divecue/replay",&flutter::StandardMethodCodec::GetInstance()) {
+      : channel_(registrar->messenger(),"divecue/replay",&flutter::StandardMethodCodec::GetInstance()) {
     channel_.SetMethodCallHandler([this](const auto& call, auto result){
       const auto& op=call.method_name();
       const auto arg=call.arguments();
       if (op=="open") {
         auto file=arg?std::get_if<std::string>(arg):nullptr;
         if (!file || !Open(*file)) return result->Error("unavailable");
-        return result->Success(Value(id_));
+        return result->Success(Value(session_));
       }
-      if (op=="close") {Close();return result->Success();}
+      if (op=="close") {if (arg && std::get_if<int32_t>(arg) && std::get<int32_t>(*arg)==session_) Close();return result->Success();}
       std::lock_guard<std::mutex> guard(mutex_);
-      if (id_<0 || FAILED(status_)) return result->Error("decoder-"+std::to_string(status_));
+      if (!thread_.joinable() || FAILED(status_)) return result->Error("decoder-"+std::to_string(status_));
       if (op!="frame") return result->NotImplemented();
-      auto time=arg?std::get_if<int32_t>(arg):nullptr;
+      const auto args=arg?std::get_if<flutter::EncodableList>(arg):nullptr;
+      if (!args || args->size()!=2 || !std::get_if<int32_t>(&args->at(0)) ||
+          std::get<int32_t>(args->at(0))!=session_) return result->Error("closed");
+      auto time=std::get_if<int32_t>(&args->at(1));
       if (!time || *time<0 || *time>185000) return result->Error("position");
       requested_=*time*ms;
       wake_.notify_one();
-      result->Success(Value(flutter::EncodableList{
+      flutter::EncodableList data{
           Value(static_cast<int32_t>(position_<0?-1:position_/ms)),
-          Value(static_cast<int32_t>(duration_/ms)), Value(ratio_)}));
+          Value(static_cast<int32_t>(duration_/ms)), Value(ratio_)};
+      if(pending_){
+        data.emplace_back(static_cast<int32_t>(pending_->w));
+        data.emplace_back(static_cast<int32_t>(pending_->h));
+        data.emplace_back(std::move(pending_->rgba));
+        pending_.reset();
+      }
+      result->Success(Value(std::move(data)));
     });
   }
   ~Replay() override { Close(); }

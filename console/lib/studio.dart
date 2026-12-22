@@ -427,6 +427,9 @@ class _StudioState extends State<Studio> {
       final seen = <String>{};
       final revisions = <String>[];
       final issue = promptError(prompt.text);
+      if (RegExp(r'[\r\n\t]').hasMatch(prompt.text)) {
+        throw Exception('桌面指令请使用单行文字。');
+      }
       if (issue != null) throw Exception(issue);
       final list = steps.map((s) => s.json).toList();
       for (final (index, s) in steps.indexed) {
@@ -456,7 +459,8 @@ class _StudioState extends State<Studio> {
       }
       final id = widget.client.newId();
       final task = {
-        'action': 'ask',
+        'action': 'desktop',
+        'app': 'auto',
         'id': id,
         'prompt': prompt.text.trim(),
         'steps': list,
@@ -478,7 +482,7 @@ class _StudioState extends State<Studio> {
           .join('  →  ');
       if (!await confirm(
         '派发给 Skydive？',
-        '$summary\n\n只展示选定的返回字段。请先收起敏感窗口，派发期间留出键鼠。\n${record ? '沿用全局录像设置。' : '本次不录像。'}',
+        '$summary\n\n将选定的返回字段发送给 Skydive，并直接操作桌面。请先收起敏感窗口，派发期间留出键鼠。\n${record ? '沿用全局录像设置。' : '本次不录像。'}',
         '确认派发',
       )) {
         return;
@@ -498,7 +502,7 @@ class _StudioState extends State<Studio> {
         );
       }
       try {
-        final accepted = await widget.client.invoke('submit-ui', task);
+        final accepted = await widget.client.invoke('desktop', task);
         if (!mounted) return;
         if (accepted['id'] != null && accepted['id'] != id) {
           throw Exception('回执编号不匹配。');
@@ -1253,7 +1257,7 @@ class _StudioState extends State<Studio> {
                   contentPadding: EdgeInsets.zero,
                   title: txt('跟随托盘录像设置', 14),
                   subtitle: Text(
-                    record ? '录制时将包含问题和回答' : '本次任务不录像',
+                    record ? '录制所有屏幕和通知' : '本次任务不录像',
                     style: type(12, color: muted),
                   ),
                   value: record,

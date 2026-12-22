@@ -32,7 +32,7 @@ class StudioFixture extends RelayClient {
       };
     }
     if (cmd == 'dashboard') return {'state': 'ready'};
-    if (cmd == 'submit-ui') {
+    if (cmd == 'desktop') {
       submissions.add(input!);
       return {'state': 'queued'};
     }

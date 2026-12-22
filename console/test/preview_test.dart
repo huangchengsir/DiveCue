@@ -57,6 +57,7 @@ void main() {
     final mock = Mock();
     mock.data.addAll({
       'state': 'ready',
+      'library': true,
       'desktopApps': ['auto', 'msedge'],
       'desktopRecording': true,
       'desktopVideo': true,
@@ -164,7 +165,7 @@ void main() {
     await shot(null);
     await tester.tap(find.text('新建任务'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('桌面执行'));
+    expect(find.text('文字问答'), findsNothing);
     await shot('compose.png');
     await tester.tap(find.text('仅 Edge'));
     await shot('edge.png');

@@ -1,9 +1,8 @@
 [CmdletBinding(DefaultParameterSetName='Health')]
 param(
-    [Parameter(Mandatory,ParameterSetName='Ask',Position=0)][string]$Prompt,
+    [Parameter(Mandatory,ParameterSetName='Trigger',Position=0)][ValidatePattern("^[0-9a-f]{24}$")][string]$Trigger,
     [Parameter(Mandatory,ParameterSetName='Get')][string]$Get,
-    [Parameter(ParameterSetName='Ask')][string]$Id=[guid]::NewGuid().ToString('N'),
-    [Parameter(ParameterSetName='Ask')][switch]$Wait,
+    [Parameter(ParameterSetName='Trigger')][switch]$Wait,
     [Parameter(ParameterSetName='Health')][switch]$Health,
     [switch]$Connection
 )
@@ -24,8 +23,9 @@ if($PSCmdlet.ParameterSetName -eq 'Get'){
     if($Get -notmatch '\A[a-zA-Z0-9_-]{1,40}\z'){throw 'Invalid task ID.'}
     return Invoke-RestMethod @options -Uri "$url/tasks/$Get"
 }
-$body=@{id=$Id;action='ask';prompt=$Prompt}|ConvertTo-Json -Compress
-$result=Invoke-RestMethod @options -Method Post -Uri "$url/tasks" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+$body=@{id=$Trigger}|ConvertTo-Json -Compress
+$result=Invoke-RestMethod @options -Method Post -Uri "$url/trigger" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+$Id=$result.id
 if(!$Wait){return $result}
 $deadline=[DateTime]::UtcNow.AddMinutes(5)
 while($result.state -in 'queued','running'){

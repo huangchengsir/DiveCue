@@ -15,10 +15,10 @@ try {
     if($LASTEXITCODE -or !(Test-Path -LiteralPath UIA.dll)){throw 'UI Automation interop generation failed'}
 } finally { Pop-Location }
 & "$PSScriptRoot\scripts\brand.ps1" -OutDir $out.FullName
-& $compiler /nologo /define:TRAY "/win32icon:$($out.FullName)\app_icon.ico" /platform:x64 /codepage:65001 /optimize+ /warnaserror+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll /r:System.Web.Extensions.dll "/link:$($out.FullName)\UIA.dll" "/out:$($out.FullName)\RelayCheck.exe" "$PSScriptRoot\native\RelayCheck.cs" "$PSScriptRoot\native\RelayTray.cs" "$PSScriptRoot\native\RelayClient.cs" "$PSScriptRoot\native\PanelRecorder.cs" "$PSScriptRoot\native\ApiTool.cs" @files
+& $compiler /nologo /define:TRAY "/win32icon:$($out.FullName)\app_icon.ico" /platform:x64 /codepage:65001 /optimize+ /warnaserror+ /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll /r:System.Web.Extensions.dll "/link:$($out.FullName)\UIA.dll" "/out:$($out.FullName)\DiveCueHost.exe" "$PSScriptRoot\native\DiveCueHost.cs" "$PSScriptRoot\native\RelayTray.cs" "$PSScriptRoot\native\RelayClient.cs" "$PSScriptRoot\native\PanelRecorder.cs" @files
 if($LASTEXITCODE){throw 'Compilation failed'}
 Copy-Item -LiteralPath "$source\LICENSE" -Destination "$($out.FullName)\BRIDGE-LICENSE.txt"
-Get-FileHash -LiteralPath "$($out.FullName)\RelayCheck.exe" | Select-Object -ExpandProperty Hash
+Get-FileHash -LiteralPath "$($out.FullName)\DiveCueHost.exe" | Select-Object -ExpandProperty Hash
 & "$PSScriptRoot\scripts\build-client.ps1" -OutDir $out.FullName
 & "$PSScriptRoot\scripts\build-video.ps1" -OutDir $out.FullName
 

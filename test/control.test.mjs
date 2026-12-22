@@ -392,3 +392,75 @@ test('20 consecutive queued jobs remain ordered and use one worker',async t=>{
  assert.equal(result.rows.filter(r=>r.state==='verified').length,20);
  assert.equal(result.state,'ready');assert.equal(result.queued,0);
 });
+
+
+test('resident library dispatches desktop only, protects edits and supports opt-in HTTP/WS/MCP',async t=>{
+ const {req,lines,s,emit}=await setup(t,{libraryFile:':memory:'});
+ const task={name:'daily',app:'auto',prompt:'打开计算器',external:false,record:false};
+ const save=body=>req('/library',{op:'save',...body});
+ await req('/library',{op:'list'},403,false);
+ const {id,version}=await save({task});
+ await req('/trigger',{id},403,false);
+ await req('/tasks',{id:'fixture',prompt:'hello',action:'ask'},403,false);
+ await req('/library',{op:'save',id,version,task:{...task,probe:'draft'}},400);
+ const next=await save({id,version,task:{...task,external:true}});
+ await req('/library',{op:'delete',id,version},409);
+ await req('/trigger',{id,prompt:'override'},400,false);
+ const first=await req('/trigger',{id},202,false);
+ const line='NO_VIDEO desktop '+Buffer.from(task.prompt).toString('base64')+' -';
+ assert.deepEqual(lines,[line]);
+ await req('/trigger',{id},409,false);
+ const finish=n=>emit('FAIL '+n+' 222 finished_unverified 410 True True True False False');
+ finish(1);
+ assert.equal((await req('/tasks/'+first.id)).state,'review');
+ const ws=new WebSocket(s.url.replace('http','ws')+'/ws',{headers:{authorization:'Bearer '+s.key}});
+ await once(ws,'open');
+ ws.send(JSON.stringify({type:'task.trigger',task:{id}}));
+ const receipt=JSON.parse((await once(ws,'message'))[0]).task;
+ assert.notEqual(receipt.id,first.id);ws.close();finish(2);
+ const server=createMcp((method,p)=>req('/trigger',p,202,false));
+ const client=new Client({name:'library',version:'1.0.0'});
+ const [a,b]=InMemoryTransport.createLinkedPair();await server.connect(a);await client.connect(b);
+ const result=await client.callTool({name:'relay_trigger',arguments:{id}});
+ assert.equal(result.structuredContent.action,'desktop');
+ assert.deepEqual(lines,[line,line,line]);finish(3);
+ await client.close();await server.close();
+ assert.equal((await req('/library',{op:'list'})).items[0].lastState,'review');
+ await req('/library',{op:'delete',id,version:next.version});
+ assert.equal((await req('/library',{op:'list'})).items.length,0);
+});
+test('graph uses a pinned API result to select a fixed desktop command without any form',async t=>{
+ const {req,lines}=await setup(t,{libraryFile:':memory:',resolveTool:()=> 'a'.repeat(64),queryTool:async()=>({value:'21'})});
+ const nodes=[
+  {kind:'input',id:1,name:'订单',tool:'orders',prompt:'A1',next:2},
+  {kind:'condition',id:2,name:'金额',rules:[{source:1,op:'min',value:'20'}],next:3,otherwise:4},
+  {kind:'desktop',id:3,name:'yes',prompt:'打开计算器'},
+  {kind:'desktop',id:4,name:'no',prompt:'打开记事本'}];
+ const task={nodes,name:'graph',record:false,external:false};
+ const {id,version}=await req('/library',{op:'save',task});
+ await req('/library',{op:'run',id,version},202);
+ assert.deepEqual(lines,['NO_VIDEO desktop '+Buffer.from(nodes[2].prompt).toString('base64')+' -']);
+ nodes[1].otherwise=1;
+ await req('/library',{op:'save',task},400);
+});
+test('desktop Studio runs steps without sending a panel command',async t=>{
+ const {req,lines}=await setup(t,{libraryFile:':memory:',resolveTool:()=> 'a'.repeat(64),queryTool:async()=>({value:'ready'})});
+ await req('/desktop',{action:'desktop',id:'studio',app:'auto',prompt:'打开订单',record:false,steps:[{name:'one',tool:'orders',value:'1'}],revisions:['a'.repeat(64)]},202);
+ assert.match(lines[0],/^NO_VIDEO desktop /);
+ assert.match(Buffer.from(lines[0].split(' ')[2],'base64').toString(),/ready/);
+});
+test('daily schedule survives reopen, claims only once, skips missed slots',async t=>{
+ const {openLibrary}=await import('../relay/library.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'library-'));
+ const path=join(dir,'plans.db');
+ let current=+new Date(2026,11,22,8,59),runs=0;
+ const open=()=>openLibrary(path,{now:()=>current,launch:()=>{runs++;return {code:202}}});
+ let db=open();
+ t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true,maxRetries:4})});
+ const result=db.handle({op:'save',task:{daily:'09:00',app:'auto',name:'morning',prompt:'hello',record:false,external:false}});
+ assert.equal(result.code,200);db.close();db=open();db.tick();assert.equal(runs,0);
+ current+=60000;db.tick();db.tick();assert.equal(runs,1);db.close();db=open();db.tick();
+ assert.equal(db.handle({op:'list'}).data.items[0].lastState,'interrupted');
+ current+=86400000+120000;db.tick();assert.equal(runs,1);
+ assert.equal(db.handle({op:'list'}).data.items[0].lastState,'missed');
+});

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show exit;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -12,6 +13,7 @@ import 'sequence.dart';
 
 part 'studio.dart';
 part 'replay.dart';
+part 'library.dart';
 part 'choices.dart';
 part 'sequence_view.dart';
 
@@ -23,12 +25,13 @@ const ink = Color(0xff192238),
     line = Color(0xffdfe4ef),
     warm = Color(0xffa65c17),
     red = Color(0xffb83d45);
-const pages = ['概览', '任务队列', '执行记录', '连接与设置'];
+const pages = ['概览', '任务队列', '执行记录', '连接与设置', '任务库'];
 const pageIcons = [
   Icons.space_dashboard_outlined,
   Icons.layers_outlined,
   Icons.history_rounded,
   Icons.tune_rounded,
+  Icons.bookmarks_outlined,
 ];
 const labels = {
   'review': '待核对',
@@ -50,7 +53,7 @@ const failures = {
   'probe_cleanup_failed': '未能确认测试指令已清空，请检查 Skydive',
   'probe_write_mismatch': '未能核对刚写入的测试标记',
   'focus_denied': '无法获得输入焦点，请确认 Skydive 输入框可用',
-  'panel_focus_denied': '问答面板未能切到前台，请确认桌面未锁定且没有弹窗',
+  'panel_focus_denied': '旧版面板未能切到前台，请确认桌面未锁定且没有弹窗',
   'draft_changed': 'Skydive 输入框内容发生变化，请核对草稿',
   'finished_unverified': 'Skydive 已结束，请在目标应用中核对结果',
   'expected_already_present': '预期文字已在窗口中，未派发',
@@ -103,15 +106,25 @@ Widget txt(
   style: type(size, color: color, weight: weight),
   overflow: TextOverflow.ellipsis,
 );
-void main(List<String> args) => runApp(
-  ConsoleApp(
-    client: RelayClient(),
-    studio: args.contains('--studio'),
-    replay: args.length == 2 && args.first == '--replay' && validClip(args.last)
-        ? args.last
-        : null,
-  ),
-);
+void main(List<String> args) {
+  if (args.length == 3 &&
+      args.first == '--replay' &&
+      args.last == '--self-test' &&
+      validClip(args[1])) {
+    runApp(ReplayCheck(file: args[1]));
+    return;
+  }
+  runApp(
+    ConsoleApp(
+      client: RelayClient(),
+      studio: args.contains('--studio'),
+      replay:
+          args.length == 2 && args.first == '--replay' && validClip(args.last)
+          ? args.last
+          : null,
+    ),
+  );
+}
 
 class ConsoleApp extends StatelessWidget {
   const ConsoleApp({
@@ -252,7 +265,7 @@ class _HomeState extends State<Home> {
     }
     if (phase == 'unreachable') return '无法读取本机会话，请检查服务和当前登录用户。';
     if (phase == 'draining') return '停止接收新任务，正在等待当前操作完成。';
-    if (phase == 'starting') return '请在 Windows 权限提示中确认 RelayCheck.exe。';
+    if (phase == 'starting') return '请在 Windows 权限提示中确认 DiveCueHost.exe。';
     if (phase == 'loading') return '正在获取本机状态。';
     if (h['history'] == 'error') {
       return '${issues[h['historyIssue']] ?? '执行记录写入失败'}。请检查目录和磁盘，再点恢复派发。';
@@ -415,7 +428,23 @@ class _HomeState extends State<Home> {
         onlyIssues = issuesOnly;
       });
 
-  final flowDraft = FlowDraft();
+  FlowDraft flowDraft = FlowDraft();
+  bool get canDispatch =>
+      available &&
+      !waiting &&
+      !blocked &&
+      h['accepting'] != false &&
+      h['sessionDisconnected'] != true;
+  bool get hasLibrary => h['library'] == true;
+  void editPlan(RowData row) {
+    if (row['task']['nodes'] != null) {
+      flowDraft = FlowDraft.load(row);
+      openFlow();
+    } else {
+      compose(row);
+    }
+  }
+
   Future<void> openFlow() async {
     final history = await Navigator.push<bool>(
       context,
@@ -427,242 +456,273 @@ class _HomeState extends State<Home> {
               (h['desktopApps'] as List? ?? const []).contains('auto') &&
               h['desktopVideo'] == true,
           screen: h['desktopRecording'] == true,
-          panel: h['recording'] == true,
+          library: hasLibrary,
         ),
       ),
     );
+    if (mounted && history != true && flowDraft.row != null) {
+      go(4);
+    }
     if (mounted && history == true) {
       go(2);
       await refresh(force: true);
     }
   }
 
-  Future<void> compose() async {
-    String prompt = '';
-    final modes = h['desktopApps'] as List? ?? const [];
-    final supported = modes.contains('auto') || modes.contains('msedge');
-    bool automatic = modes.contains('auto');
-    bool desktop = false;
-    String expected = '';
+  Future<void> compose([RowData? row]) async {
+    final modes = h['desktopApps'] as List? ?? const ['auto'];
+    final saved = row?['task'];
+    bool automatic = saved == null
+        ? modes.contains('auto')
+        : saved['app'] == 'auto';
+    String prompt = saved?['prompt'] ?? '', expected = saved?['expected'] ?? '';
+    final options = PlanOptions(row);
+    final supported = h['desktopVideo'] == true;
+    final screen = h['desktopRecording'] == true;
+    bool record = saved?['record'] ?? screen;
+    bool busy = false, multi = false, savedOnly = false;
+    final useLibrary = hasLibrary;
+    final id = widget.client.newId();
+    String? error;
+
     String? issue() {
-      if (!desktop) return promptError(prompt);
       if (prompt.trim().isEmpty || prompt.length > 700) return '请输入 1–700 个字符。';
       if (!automatic &&
-          (expected.length > 160 ||
-              (expected.isNotEmpty && expected.trim().isEmpty))) {
+          expected.isNotEmpty &&
+          (expected.length > 160 || expected.trim().isEmpty)) {
         return '预期文字应为 1–160 个字符或留空。';
       }
       if (RegExp(
         r'[\p{Cc}\p{Cf}]',
         unicode: true,
       ).hasMatch(prompt + (automatic ? '' : expected))) {
-        return '请使用单行文字，不含控制字符。';
+        return '桌面指令请使用单行文字。';
       }
       return null;
     }
 
-    bool multi = false;
-    bool record = false;
-    final supportsScreen = h['desktopVideo'] == true;
-    final screenEnabled = h['desktopRecording'] == true;
-    bool screenRecord = screenEnabled;
-    bool sending = false;
-    String? rejection;
-    final id = widget.client.newId();
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
-        builder: (ctx, update) => PopScope(
-          canPop: !sending,
-          child: AlertDialog(
-            scrollable: true,
-            backgroundColor: Colors.white,
-            surfaceTintColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(22),
-            ),
-            titleTextStyle: type(
-              20,
-              weight: FontWeight.w700,
-            ).copyWith(fontFamily: 'Microsoft YaHei UI'),
-            title: const Text('新建任务', key: ValueKey('composeTitle')),
-            content: SizedBox(
-              width: 480,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+        builder: (ctx, update) {
+          void changed() => update(() => error = null);
+          Future<void> submit(bool run) async {
+            if (busy) return;
+            update(() {
+              busy = true;
+              error = null;
+            });
+            final spec = {
+              'app': automatic ? 'auto' : 'msedge',
+              'prompt': prompt,
+              if (!automatic && expected.isNotEmpty) 'expected': expected,
+            };
+            bool dispatched = false;
+            try {
+              if (useLibrary) {
+                row = await savePlan(widget.client, {
+                  ...spec,
+                  ...options.data(prompt.trim()),
+                  'record': record,
+                }, row);
+                if (run) {
+                  dispatched = true;
+                  await runPlan(widget.client, row!);
+                }
+              } else {
+                dispatched = true;
+                await widget.client.invoke('desktop', {
+                  'id': id,
+                  'action': 'desktop',
+                  ...spec,
+                  if (supported && !record) 'record': false,
+                });
+              }
+              savedOnly = !run;
+              if (ctx.mounted) Navigator.pop(ctx, true);
+            } catch (e) {
+              if (!ctx.mounted) return;
+              if (dispatched && e is! DispatchRejected) {
+                Navigator.pop(ctx, false);
+                return;
+              }
+              update(() {
+                busy = false;
+                error = planError(e);
+              });
+            }
+          }
+
+          final valid = !busy && issue() == null && options.valid;
+          return PopScope(
+            canPop: !busy,
+            child: AlertDialog(
+              scrollable: true,
+              backgroundColor: Colors.white,
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(22),
+              ),
+              title: Row(
                 children: [
-                  if (supported) ...[
-                    TaskModes(
-                      desktop: desktop,
-                      select: sending
-                          ? null
-                          : (v) => update(() {
-                              desktop = v;
-                              rejection = null;
-                            }),
-                    ),
-                    gap(14),
-                  ],
-                  if (desktop &&
-                      modes.contains('auto') &&
-                      modes.contains('msedge')) ...[
-                    ScopeChoices(
-                      automatic: automatic,
-                      select: sending
-                          ? null
-                          : (v) => update(() {
-                              automatic = v;
-                              rejection = null;
-                            }),
-                    ),
-                    gap(12),
-                  ],
-                  Text(
-                    desktop
-                        ? automatic
-                              ? '请收起敏感窗口并留出键鼠，结束后核对操作结果。'
-                              : '请先打开 Edge 并收起敏感页面，遇到登录请接手。'
-                        : 'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
-                    style: type(13, color: muted),
-                  ),
-                  gap(16),
-                  TextField(
-                    autofocus: true,
-                    readOnly: sending,
-                    onChanged: (v) => update(() {
-                      prompt = v;
-                      rejection = null;
-                    }),
-                    minLines: 3,
-                    maxLines: 5,
-                    maxLength: desktop ? 700 : 500,
-                    decoration: InputDecoration(
-                      hintText: desktop
-                          ? automatic
-                                ? '例如，用计算器算出 125 × 36，把结果写入新建的记事本标签页'
-                                : '例如，在 Edge 新标签页打开项目主页，停在 README'
-                          : '输入问题或需要处理的文字…',
-                      errorText: prompt.isEmpty ? null : issue(),
-                      errorMaxLines: 2,
+                  Expanded(
+                    child: txt(
+                      row == null ? '新建任务' : '编辑任务',
+                      20,
+                      ink,
+                      FontWeight.w700,
                     ),
                   ),
-                  if (desktop && !automatic)
-                    TextFormField(
-                      initialValue: expected,
-                      readOnly: sending,
-                      maxLength: 160,
-                      onChanged: (v) => update(() => expected = v),
-                      decoration: const InputDecoration(
-                        labelText: '预期出现的完整文字（选填）',
-                        helperText: '留空时显示「待核对」，不自动判断操作成功',
-                      ),
-                    )
-                  else if (!desktop)
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: txt(
-                        h['recording'] == true ? '录制任务面板，包含问题和回答' : '面板录像已关闭',
-                      ),
-                      value: record,
-                      onChanged: !sending && h['recording'] == true
-                          ? (v) => update(() => record = v!)
-                          : null,
+                  if (row == null)
+                    TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () {
+                              multi = true;
+                              Navigator.pop(c);
+                            },
+                      icon: const Icon(Icons.account_tree_outlined, size: 17),
+                      label: const Text('多步骤任务'),
                     ),
-                  if (desktop && supportsScreen)
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: txt(screenEnabled ? '录制本次桌面操作' : '桌面录屏已关闭'),
-                      subtitle: Text(
-                        screenEnabled
-                            ? '包括所有显示器上的窗口和通知，不录音。'
-                            : '可在偏好设置或托盘中开启桌面录屏。',
-                      ),
-                      value: screenRecord,
-                      onChanged: !sending && screenEnabled
-                          ? (v) => update(() => screenRecord = v!)
-                          : null,
-                    ),
-                  if (rejection != null)
-                    Text(rejection!, style: type(13, color: red)),
                 ],
               ),
-            ),
-            actions: [
-              TextButton.icon(
-                icon: const Icon(Icons.account_tree_outlined, size: 17),
-                label: const Text('多步骤任务'),
-                onPressed: sending
-                    ? null
-                    : () {
-                        multi = true;
-                        Navigator.pop(c);
+              content: SizedBox(
+                width: 490,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (modes.contains('msedge') && modes.contains('auto')) ...[
+                      ScopeChoices(
+                        automatic: automatic,
+                        select: busy
+                            ? null
+                            : (v) {
+                                automatic = v;
+                                changed();
+                              },
+                      ),
+                      gap(12),
+                    ],
+                    Text(
+                      automatic
+                          ? 'Skydive 将直接操作桌面，请收起敏感窗口并留出键鼠。'
+                          : '请先打开 Edge，遇到登录请接手。',
+                      style: type(13, color: muted),
+                    ),
+                    gap(14),
+                    TextFormField(
+                      initialValue: prompt,
+                      autofocus: row == null,
+                      readOnly: busy,
+                      minLines: 3,
+                      maxLines: 5,
+                      maxLength: 700,
+                      onChanged: (v) {
+                        prompt = v;
+                        changed();
                       },
-              ),
-              TextButton(
-                onPressed: sending ? null : () => Navigator.pop(c),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: sending || issue() != null
-                    ? null
-                    : () async {
-                        if (sending) return;
-                        update(() {
-                          sending = true;
-                          rejection = null;
-                        });
-                        try {
-                          await widget.client.invoke(
-                            desktop ? 'desktop' : 'submit-ui',
-                            {
-                              'action': desktop ? 'desktop' : 'ask',
-                              if (desktop) 'app': automatic ? 'auto' : 'msedge',
-                              if (desktop && !automatic && expected.isNotEmpty)
-                                'expected': expected,
-                              'id': id,
-                              'prompt': prompt,
-                              if (desktop
-                                  ? supportsScreen && !screenRecord
-                                  : !record)
-                                'record': false,
-                            },
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        } on DispatchRejected catch (e) {
-                          if (ctx.mounted) {
-                            update(() {
-                              sending = false;
-                              rejection = e.message;
-                            });
-                          }
-                        } catch (_) {
-                          if (ctx.mounted) Navigator.pop(ctx, false);
-                        }
-                      },
-                child: Text(
-                  sending
-                      ? '正在提交'
-                      : desktop
-                      ? '交给 Skydive 执行'
-                      : '确认派发',
+                      decoration: InputDecoration(
+                        hintText: '例如，用计算器算出 125 × 36，把结果写入新建的记事本标签页',
+                        errorText: prompt.isEmpty ? null : issue(),
+                      ),
+                    ),
+                    if (!automatic)
+                      TextFormField(
+                        initialValue: expected,
+                        readOnly: busy,
+                        maxLength: 160,
+                        onChanged: (v) {
+                          expected = v;
+                          changed();
+                        },
+                        decoration: const InputDecoration(
+                          labelText: '预期出现的完整文字（选填）',
+                          helperText: '留空时需要在目标应用核对结果',
+                        ),
+                      ),
+                    if (supported)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: txt(
+                          screen
+                              ? (useLibrary ? '录制此任务的桌面操作' : '录制本次桌面操作')
+                              : '桌面录屏已关闭',
+                        ),
+                        subtitle: Text(
+                          screen ? '包括所有显示器上的窗口和通知，不录音。' : '可在偏好设置或托盘中开启。',
+                        ),
+                        value: record && screen,
+                        onChanged: busy || !screen
+                            ? null
+                            : (v) {
+                                record = v!;
+                                changed();
+                              },
+                      ),
+                    if (useLibrary) ...[
+                      const Divider(height: 26),
+                      options.fields(changed, busy),
+                    ] else
+                      Text(
+                        '当前中转版本仅支持单次派发，请从托盘退出旧版后启动新版以保存任务。',
+                        style: type(12, color: warm),
+                      ),
+                    if (error != null)
+                      Text(error!, style: type(13, color: red)),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
+              actions: [
+                TextButton(
+                  onPressed: busy ? null : () => Navigator.pop(c),
+                  child: const Text('取消'),
+                ),
+                if (useLibrary)
+                  OutlinedButton(
+                    onPressed: valid ? () => submit(false) : null,
+                    child: const Text('仅保存'),
+                  ),
+                FilledButton(
+                  onPressed: valid && canDispatch ? () => submit(true) : null,
+                  child: Text(
+                    busy
+                        ? '正在处理'
+                        : useLibrary
+                        ? '保存并执行'
+                        : '交给 Skydive 执行',
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
-    if (mounted && multi) {
+    if (!mounted) return;
+    if (multi) {
       await openFlow();
       return;
     }
-    if (ok == null || !mounted) return;
-    go(ok ? 1 : 2);
-    if (!ok) search.text = id;
-    toast(ok ? '已提交  $id' : '未能确认派发，已按原编号筛选记录。请先核对，避免重复派发。');
+    if (ok == null) return;
+    go(
+      savedOnly || useLibrary && !ok
+          ? 4
+          : ok
+          ? 1
+          : 2,
+    );
+    if (!ok && !useLibrary) search.text = id;
+    toast(
+      !ok
+          ? '未能确认派发，请先核对任务库和执行记录，避免重复派发。'
+          : savedOnly
+          ? '已保存到任务库'
+          : useLibrary
+          ? '已保存并派发'
+          : '已提交  $id',
+    );
     await refresh(force: true);
   }
 
@@ -746,12 +806,8 @@ class _HomeState extends State<Home> {
                             gap(8),
                           ],
                           FilledButton.icon(
-                            onPressed:
-                                available &&
-                                    !waiting &&
-                                    !blocked &&
-                                    h['accepting'] != false
-                                ? compose
+                            onPressed: canDispatch || hasLibrary
+                                ? () => compose()
                                 : null,
                             icon: const Icon(Icons.add, size: 19),
                             label: const Text('新建任务'),
@@ -760,7 +816,25 @@ class _HomeState extends State<Home> {
                       ),
                     ),
                     Expanded(
-                      child: page == 2
+                      child: page == 4
+                          ? hasLibrary
+                                ? TaskLibrary(
+                                    client: widget.client,
+                                    ready: canDispatch,
+                                    edit: editPlan,
+                                    history: (id) {
+                                      go(2);
+                                      search.text = id;
+                                    },
+                                  )
+                                : Center(
+                                    child: Text(
+                                      online
+                                          ? "请先从托盘退出旧版中转并启动新版。"
+                                          : "请先启动中转服务，再使用本机任务库。",
+                                    ),
+                                  )
+                          : page == 2
                           ? historyPage()
                           : ListView(
                               key: ValueKey(page),
@@ -821,7 +895,7 @@ class _HomeState extends State<Home> {
               selectedIndex: page,
               onDestinationSelected: go,
               destinations: [
-                for (int i = 0; i < 4; i++)
+                for (int i = 0; i < pages.length; i++)
                   NavigationDestination(
                     icon: Icon(pageIcons[i]),
                     label: pages[i],
@@ -856,7 +930,7 @@ class _HomeState extends State<Home> {
           ],
         ),
         gap(42),
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < pages.length; i++)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Tooltip(
@@ -913,7 +987,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.6', 11, muted),
+                    txt('Windows   /   v0.3.7', 11, muted),
                   ],
                 ),
               ),
@@ -1129,7 +1203,7 @@ class _HomeState extends State<Home> {
   Widget queueRow(RowData r) => ListTile(
     title: txt(r['id']),
     subtitle: txt(
-      r['stepCount'] != null ? '${r['stepCount']} 步查询' : '文字任务',
+      r['stepCount'] != null ? '${r['stepCount']} 步查询' : '历史任务',
       12,
       muted,
     ),
@@ -1330,7 +1404,7 @@ class _HomeState extends State<Home> {
                                   ? '组合查询  ·  ${r['stepCount']} 步'
                                   : r['action'] == 'desktop'
                                   ? '桌面执行'
-                                  : r['tool'] ?? '文字任务',
+                                  : r['tool'] ?? '历史任务',
                               14,
                               ink,
                               FontWeight.w600,
@@ -1450,7 +1524,9 @@ class _HomeState extends State<Home> {
                   gap(15),
                 ] else if (r['action'] == 'desktop') ...[
                   Text(
-                    r['state'] == 'verified'
+                    r['reason'] == 'local_complete'
+                        ? '流程已在本机完成，未操作桌面。'
+                        : r['state'] == 'verified'
                         ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
                         : '请在目标应用中核对实际结果。',
                   ),
@@ -1633,21 +1709,6 @@ class _HomeState extends State<Home> {
     card(
       Column(
         children: [
-          item(
-            Icons.videocam_outlined,
-            '录制任务面板',
-            '仅录制中转面板，包含可见正文。保留 30 天，最多 1 GiB。${h['encoder'] == true ? '' : ' 未检测到编码器。'}',
-            Switch(
-              value: h['recording'] == true,
-              onChanged: changing || old
-                  ? null
-                  : (v) => apply(() async {
-                      await widget.client.invoke(
-                        v ? 'record-on' : 'record-off',
-                      );
-                    }),
-            ),
-          ),
           if (h.containsKey('desktopRecording'))
             item(
               Icons.screen_share_outlined,
