@@ -1,7 +1,7 @@
 name: relay_console
 description: DiveCue — a Windows console for Skydive task automation.
 publish_to: none
-version: 0.3.5+10
+version: 0.3.6+11
 environment:
   sdk: ^3.13.0
 dependencies:
