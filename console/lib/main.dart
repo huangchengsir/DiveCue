@@ -47,6 +47,15 @@ const labels = {
   'step': '查询步骤',
 };
 const failures = {
+  'notepad_window': '请只保留一个普通权限的空白记事本窗口',
+  'notepad_elevated': '请使用普通权限运行记事本',
+  'notepad_not_empty': '记事本已有内容，未按回车',
+  'notepad_focus': '未确认空白记事本输入焦点，未按回车',
+  'notepad_unsupported': '仅支持 Windows 经典记事本的标准编辑框',
+  'notepad_unconfirmed': '按键已插入，但未确认记事本换行',
+  'manual_timeout': '60 秒内未观察到开始执行。请核对 Skydive 和草稿，勿重复发送',
+  'manual_changed': '无法核对指令，已停止监测。请检查 Skydive',
+  'integrity_mismatch': 'Skydive 完整性级别更高，已停止派发',
   'collapsed': 'Skydive 输入面板已收起，请重新唤起后再试',
   'draft_unavailable': '当前没有可核对的编辑框，未清除草稿',
   'draft_mismatch': '原指令与当前草稿不匹配，已保留草稿',
@@ -82,6 +91,42 @@ const failures = {
   'skydive_missing': '未检测到 Skydive 进程',
   'skydive_unknown': 'Skydive 进程检测异常',
 };
+Map<String, RowData> processInfo(RowData row) {
+  final info = row['processInfo'];
+  if (info is! Map) return {};
+  return {
+    for (final role in ['worker', 'sender', 'skydive', 'notepad'])
+      if (info[role] is Map)
+        role: {
+          for (final key in [
+            'pid',
+            'integrityRid',
+            'integrityLevel',
+            'tokenElevation',
+            'tokenUIAccess',
+            'workerPidMatch',
+          ])
+            if (info[role].containsKey(key)) key: info[role][key],
+        },
+  };
+}
+
+String processLine(String role, RowData p) {
+  final name = const {
+    'worker': '工作进程',
+    'sender': '实际按键进程',
+    'skydive': 'Skydive',
+    'notepad': '记事本',
+  }[role];
+  String flag(dynamic v) => v == null
+      ? '未知'
+      : v == true
+      ? '是'
+      : '否';
+  final match = p['workerPidMatch'];
+  return '$name  ·  PID ${p["pid"]}  ·  ${p["integrityLevel"]} (${p["integrityRid"] ?? "未知"})\n已提升 ${flag(p["tokenElevation"])}   UIAccess ${flag(p["tokenUIAccess"])}${match == null ? "" : "   与授权进程 PID 一致 ${flag(match)}"}';
+}
+
 String deliveryReport(RowData row) {
   final trace = row['delivery'] as List? ?? [];
   return const JsonEncoder.withIndent('  ').convert({
@@ -92,8 +137,12 @@ String deliveryReport(RowData row) {
       'attempted',
       'submitted',
       'working',
+      'manualEnter',
+      'inputProbe',
+      'workerPid',
     ])
       if (row.containsKey(key)) key: row[key],
+    if (row['processInfo'] is Map) 'processInfo': processInfo(row),
     'delivery': [
       for (final event in trace.whereType<Map>())
         {
@@ -107,6 +156,8 @@ String deliveryReport(RowData row) {
 String deliveryLine(Map event) {
   final stage =
       const {
+        'manual_wait': '等待手动回车',
+        'manual_observed': '手动模式已观察到任务启动',
         'written': '已写入输入框',
         'sent': '已操作发送控件',
         'working': '观察到执行',
@@ -313,6 +364,8 @@ class _HomeState extends State<Home> {
       available && waiting && !blocked && h['canResume'] != false;
   String get status => switch (phase) {
     'ready' || 'paused' when blocked && h['history'] != 'error' => clientIssue!,
+    'ready' when h['current']?['waitingForEnter'] == true => '等待手动回车',
+    'ready' when h['current']?['inputProbe'] == true => '等待记事本换行',
     'ready' when active && h['current']?['action'] == 'desktop' =>
       h['current']['working'] == true
           ? 'Skydive 执行中'
@@ -328,6 +381,9 @@ class _HomeState extends State<Home> {
     _ => '中转未启动',
   };
   String get detail {
+    if (h['current']?['waitingForEnter'] == true) {
+      return '核对 Skydive 指令后，60 秒内只按一次 Enter。';
+    }
     if (old) {
       return h['history'] == 'error'
           ? '旧版因记录写入失败暂停。请从托盘退出旧版后启动新版。'
@@ -557,6 +613,7 @@ class _HomeState extends State<Home> {
     final independent = h['taskVideo'] == true;
     bool explicit = saved?['recordMode'] == 'task';
     bool record = explicit || (screen && saved?['record'] != false);
+    bool manualEnter = false;
     bool editedRecording = false;
     bool busy = false, multi = false, savedOnly = false;
     final useLibrary = hasLibrary;
@@ -608,7 +665,7 @@ class _HomeState extends State<Home> {
                 }, row);
                 if (run) {
                   dispatched = true;
-                  await runPlan(widget.client, row!);
+                  await runPlan(widget.client, row!, manualEnter: manualEnter);
                 }
               } else {
                 dispatched = true;
@@ -723,6 +780,11 @@ class _HomeState extends State<Home> {
                           helperText: '留空时需要在目标应用核对结果',
                         ),
                       ),
+                    if (useLibrary && h['manualEnter'] == true)
+                      manualOption(
+                        manualEnter,
+                        busy ? null : (v) => update(() => manualEnter = v!),
+                      ),
                     if (supported)
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
@@ -799,6 +861,8 @@ class _HomeState extends State<Home> {
           ? '未能确认派发，请先核对任务库和执行记录，避免重复派发。'
           : savedOnly
           ? '已保存到任务库'
+          : manualEnter
+          ? '等待写入完成，看到提示后在 Skydive 按一次回车'
           : useLibrary
           ? '已保存，中转已接单，等待 Skydive 执行'
           : '中转已接单，等待 Skydive 执行  $id',
@@ -901,6 +965,7 @@ class _HomeState extends State<Home> {
                                 ? TaskLibrary(
                                     client: widget.client,
                                     ready: canDispatch,
+                                    manualAvailable: h['manualEnter'] == true,
                                     edit: editPlan,
                                     history: (id) {
                                       go(2);
@@ -1067,7 +1132,13 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.9', 11, muted),
+                    txt(
+                      h['inputProbe'] == true
+                          ? 'v0.3.10 · 输入诊断版'
+                          : 'Windows   /   v0.3.10',
+                      11,
+                      muted,
+                    ),
                   ],
                 ),
               ),
@@ -1480,7 +1551,9 @@ class _HomeState extends State<Home> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             txt(
-                              r['stepCount'] != null
+                              r['inputProbe'] == true
+                                  ? '记事本对照'
+                                  : r['stepCount'] != null
                                   ? '组合查询  ·  ${r['stepCount']} 步'
                                   : r['action'] == 'desktop'
                                   ? '桌面执行'
@@ -1594,7 +1667,15 @@ class _HomeState extends State<Home> {
                   muted,
                 ),
                 gap(18),
-                if (r['reason'] == 'draft_cleaned' ||
+                if (r['manualEnter'] == true) const Text('手动回车模式 · 未自动发送'),
+                if (r['inputProbe'] == true) ...[
+                  Text(
+                    r['reason'] == 'notepad_verified'
+                        ? '已在空白记事本确认一次换行。'
+                        : '未确认记事本换行。未向 Skydive 发送任务。',
+                  ),
+                  gap(15),
+                ] else if (r['reason'] == 'draft_cleaned' ||
                     r['reason'] == 'draft_recovered') ...[
                   Text(
                     r['reason'] == 'draft_cleaned'
@@ -1619,7 +1700,10 @@ class _HomeState extends State<Home> {
                   txt('历史索引不保存回答正文', 13, muted),
                   gap(14),
                 ],
-                if (r['action'] == 'desktop' &&
+                if (r['manualEnter'] == true && r['working'] != true)
+                  const Text('未观察到 Skydive 启动任务，请勿重复发送。')
+                else if (r['inputProbe'] != true &&
+                    r['action'] == 'desktop' &&
                     r['attempted'] != null &&
                     r['state'] != 'verified')
                   Text(
@@ -1632,11 +1716,14 @@ class _HomeState extends State<Home> {
                         : '未尝试发送到 Skydive',
                     style: type(13, color: muted),
                   )
-                else if (r['submitted'] == false && r['state'] != 'verified')
+                else if (r['inputProbe'] != true &&
+                    r['submitted'] == false &&
+                    r['state'] != 'verified')
                   Text('未派发到 Skydive', style: type(13, color: muted)),
                 if (r['reason'] != null &&
                     ![
                       'verified',
+                      'notepad_verified',
                       'draft_cleaned',
                       'draft_recovered',
                     ].contains(r['reason']))
@@ -1648,9 +1735,18 @@ class _HomeState extends State<Home> {
                   ),
                 if (r['toolError'] != null)
                   Text(r['toolError'], style: type(13, color: red)),
-                if (r['delivery'] is List) ...[
+                if (r['delivery'] is List || r['processInfo'] is Map) ...[
+                  for (final p in processInfo(r).entries)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: SelectableText(
+                        processLine(p.key, p.value),
+                        style: type(13),
+                      ),
+                    ),
                   gap(12),
-                  for (final event in (r['delivery'] as List).whereType<Map>())
+                  for (final event
+                      in (r['delivery'] as List? ?? []).whereType<Map>())
                     Text(deliveryLine(event), style: type(13, color: muted)),
                   TextButton.icon(
                     icon: const Icon(Icons.copy_rounded, size: 16),
@@ -1730,6 +1826,35 @@ class _HomeState extends State<Home> {
         subtitle: Text(desc, style: type(13, color: muted)),
         trailing: trailing,
       );
+  Future<void> checkNotepad() async {
+    if (!await confirm(
+          '运行记事本对照？',
+          '请先打开一个普通权限的空白经典记事本，仅保留这一个记事本窗口。点击开始后，15 秒内切到空白编辑区并松开键鼠。DiveCue 会尝试按一次回车并检查换行，不保存文件、不录屏、不向 Skydive 发任务。',
+          '开始对照',
+        ) ||
+        !mounted ||
+        !canDispatch ||
+        active) {
+      return;
+    }
+    final id = widget.client.newId();
+    try {
+      await widget.client.invoke('desktop', {
+        'id': id,
+        'action': 'desktop',
+        'app': 'auto',
+        'probe': 'notepad',
+      });
+      if (!mounted) return;
+      go(2);
+      search.text = id;
+      toast('请在 15 秒内切到空白记事本编辑区并松开键鼠');
+      await refresh(force: true);
+    } catch (e) {
+      if (mounted) toast(planError(e));
+    }
+  }
+
   List<Widget> settings() => [
     section('运行诊断', txt(status, 13, waiting ? warm : indigo)),
     card(
@@ -1742,6 +1867,16 @@ class _HomeState extends State<Home> {
                 ? 'PID ${h['workerPid']}   ·   已派发 ${h['round']} 次   ·   UAC 请求 ${h['requests']} 次'
                 : status,
           ),
+          if (h['inputProbe'] == true)
+            item(
+              Icons.keyboard_return_rounded,
+              '记事本对照',
+              '打开 Skydive 输入框可同步对比权限。结果见执行记录。',
+              OutlinedButton(
+                onPressed: canDispatch && !active ? checkNotepad : null,
+                child: const Text('开始对照'),
+              ),
+            ),
           item(
             Icons.desktop_windows_outlined,
             '交互桌面',

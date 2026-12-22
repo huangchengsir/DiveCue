@@ -32,6 +32,8 @@ namespace SkydiveBridge
         internal bool Demo;
         internal bool Probe;
         internal bool Recover;
+        internal bool Notepad { get; set; }
+        internal bool ManualEnter { get; set; }
         internal bool Automatic { get { return !Demo && App=="auto"; } }
         internal string Instruction { get { return Automatic ? Task : "Work only in the open " + App + " window. " + Task; } }
 
@@ -62,7 +64,19 @@ namespace SkydiveBridge
                     try
                     {
                         IUIAutomation ui = new CUIAutomation();
-                        var composer = new Composer(ui);
+                        if(job!=null)Desktop.DescribeSelf(report,"worker");
+                        if(job!=null && job.Notepad){
+                            // Read only the visible composer's process, never its contents.
+                            try {
+                                int skydive;
+                                Desktop.Window("Skydive",out skydive);
+                                Desktop.Describe(report,skydive,"skydive");
+                            } catch(BridgeError) { /* A missing composer must not prevent the control. */ }
+                            Composer.CheckNotepad(cancel,report);
+                            report.elapsed_ms=clock.ElapsedMilliseconds;
+                            return report;
+                        }
+                        var composer = new Composer(ui,job==null?null:report);
                         report.state = composer.Read().State();
                         bool available = report.state == "ready" || report.state == "collapsed";
                         if (job == null) report.ready = available;
@@ -128,12 +142,15 @@ namespace SkydiveBridge
                 Func<bool> matches = () => job.Demo ? fixture.Verified :
                     !job.Automatic && job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");
-                composer.Submit(prompt, cancel, report, job.Automatic || job.App=="msedge");
-                report.Trace("sent");
-                if(job.Progress!=null)job.Progress("sent");
+                bool waiting=job.ManualEnter;
+                composer.Submit(prompt, cancel, report, job.Automatic || job.App=="msedge",false,waiting);
+                string stage=waiting?"manual_wait":"sent";
+                report.Trace(stage);
+                if(job.Progress!=null)job.Progress(stage);
                 var timer = Stopwatch.StartNew();
                 int idle = 0;
-                while (timer.Elapsed.TotalSeconds < job.Timeout && !cancel.WaitOne(180))
+                long lostDraft=-1;
+                while (timer.Elapsed.TotalSeconds < (waiting?60:job.Timeout) && !cancel.WaitOne(180))
                 {
                     if(!job.Automatic)Desktop.CheckWindow(target, pid);
                     if (fixture != null && fixture.Verified)
@@ -144,7 +161,24 @@ namespace SkydiveBridge
                     }
                     var view = composer.Read();
                     if (view.Voice) throw new BridgeError("voice_active");
+                    if(waiting && view.Stop==null){
+                        // Allow a short transition from a cleared composer to the Stop control.
+                        // Never keep watching another task after losing the original draft.
+                        if(view.Editor!=null && !String.IsNullOrEmpty(view.Value().CurrentValue)){
+                            if(!Composer.Exact(view,prompt,true))throw new BridgeError("manual_changed");
+                            lostDraft=-1;
+                        }else if(lostDraft<0)lostDraft=timer.ElapsedMilliseconds;
+                        else if(timer.ElapsedMilliseconds-lostDraft>3000)throw new BridgeError("manual_changed");
+                    }
                     if (view.Stop != null) {
+                        if(waiting){
+                            // Only the observed transition to running confirms a manual submission.
+                            waiting=false;
+                            report.attempted=report.submitted=true;
+                            report.Trace("manual_observed");
+                            if(job.Progress!=null)job.Progress("sent");
+                            timer.Restart();
+                        }
                         if(!report.working_observed){
                             report.Trace("working");
                             if(job.Progress!=null)job.Progress("working");
@@ -159,14 +193,14 @@ namespace SkydiveBridge
                     report.state = report.verified ? "verified" : "finished_unverified";
                     return;
                 }
-                report.state = cancel.WaitOne(0) ? "cancelled" : "timeout";
+                report.state = cancel.WaitOne(0) ? "cancelled" : waiting ? "manual_timeout" : "timeout";
                 if (report.state == "timeout" && !report.working_observed)
                 {
                     var last = composer.Read();
                     if (last.Editor != null && last.Stop == null && !last.Voice && last.Value().CurrentValue == prompt)
                         report.state = "draft_retained";
                 }
-                if (report.working_observed && idle == 0) report.stop_sent = composer.Stop();
+                if (!job.ManualEnter && report.working_observed && idle == 0) report.stop_sent = composer.Stop();
             }
         }
     }

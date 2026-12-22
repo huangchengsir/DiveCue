@@ -64,7 +64,7 @@ const definition=z.strictObject({
 const command=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('save'),id:id.optional(),version:key.optional(),task:definition}),
   z.strictObject({op:z.literal('delete'),id,version:key}),
-  z.strictObject({op:z.literal('run'),id,version:key}),
+  z.strictObject({op:z.literal('run'),id,version:key,manualEnter:z.literal(true).optional()}),
   z.strictObject({op:z.literal('list')}),
 ]);
 export const trigger=z.strictObject({id});
@@ -129,7 +129,7 @@ export function openLibrary(file,{revision,launch,now=Date.now}){
   function complete(r){
     db.prepare('UPDATE plans SET lastState=? WHERE lastId=?').run(r.state,r.id);
   }
-  function run(row,channel){
+  function run(row,channel,manualEnter=false){
     const parsed=definition.safeParse(JSON.parse(row.body));
     if(!parsed.success)return bad(400,'invalid_task');
     const task=parsed.data,versions=JSON.parse(row.versions);
@@ -138,7 +138,7 @@ export function openLibrary(file,{revision,launch,now=Date.now}){
     if(Object.entries(versions).some(([k,v])=>revision(k)!==v))return bad(409,'tool_changed');
     const runId='run-'+randomBytes(12).toString('hex');
     db.prepare("UPDATE plans SET lastId=?,lastState='queued',lastAt=? WHERE id=?").run(runId,now(),row.id);
-    const result=launch(task,versions,channel,runId);
+    const result=launch(task,versions,channel,runId,manualEnter);
     if(result.code>=400)db.prepare('UPDATE plans SET lastId=NULL,lastState=? WHERE id=?').run(result.data?.error??'failed',row.id);
     return result;
   }
@@ -151,7 +151,7 @@ export function openLibrary(file,{revision,launch,now=Date.now}){
     if(k&&!row)return bad(404,'not_found');
     if(external)return run(row,'external');
     if(k&&row.version!==version)return bad(409,'plan_changed');
-    if(op==='run')return run(row,'manual');
+    if(op==='run')return run(row,'manual',parsed.data.manualEnter);
     if(row&&['queued','running'].includes(row.lastState))return bad(409,'desktop_busy');
     if(op==='delete'){
       db.prepare('DELETE FROM plans WHERE id=?').run(k);

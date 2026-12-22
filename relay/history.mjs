@@ -109,11 +109,13 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     if(result.toolError)row.toolError=result.toolError;
     if(result.toolMs!==undefined)row.toolMs=result.toolMs;
     row.events.push({state:result.state,at,...(result.step?{step:result.step}:{}),...(result.state==='tool'?{outcome:result.toolState}:{})});
-    for(const field of ['attempted','submitted','working']){
+    for(const field of ['attempted','submitted','working','manualEnter','inputProbe']){
       if(typeof result[field]==='boolean')row[field]=result[field];
     }
     if(result.input)row.input=result.input;
     if(result.delivery)row.delivery=result.delivery;
+    if(result.processInfo)row.processInfo=result.processInfo;
+    if(result.workerPid)row.workerPid=result.workerPid;
     row.elapsedMs=result.elapsedMs;
     row.reason=result.reason??result.bridgeState;
     if(clip.test(result.recording)){

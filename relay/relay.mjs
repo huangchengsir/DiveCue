@@ -20,6 +20,7 @@ function desktopSpec(o){
   if(!Object.hasOwn(o,'app'))o={...o,app:'auto'};
   const mode=o.app==='auto'?'desktop':o.app==='msedge'?'edge':null;
   if(!mode || (mode==='desktop'&&Object.hasOwn(o,'expected')))return;
+  if(mode==='desktop'&&o.probe==='notepad'&&Object.keys(o).sort().join(',')==='action,app,id,probe')return ['desktop notepad -',undefined];
   if(o.probe==='draft'&&Object.keys(o).sort().join(',')==='action,app,id,probe')return [mode+' probe -',undefined];
   if(
      !['action,app,id,prompt','action,app,expected,id,prompt','action,app,id,probe,prompt'].includes(Object.keys(o).sort().join(',')))return;
@@ -75,11 +76,11 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       return /^[a-f0-9]{64}$/.test(version)?version:null;
     }catch{return null;}
   }
-  const library=libraryFile&&controlKey?openLibrary(libraryFile,{revision,now,launch(task,versions,source,id){
+  const library=libraryFile&&controlKey?openLibrary(libraryFile,{revision,now,launch(task,versions,source,id,manualEnter){
     const {nodes,app,prompt,expected,record,recordMode}=task;
     const request={action:'desktop',id,app:app??'auto',prompt:prompt??'graph',...(expected?{expected}:{}),...(!record?{record:false}:recordMode?{recordMode}:{})};
     let reply;
-    submit(request,(code,data)=>{reply={code,data}},({manual:'任务库',timer:'定时',external:'外部触发'})[source],true,nodes?{nodes,versions}:undefined);
+    submit(request,(code,data)=>{reply={code,data}},({manual:'任务库',timer:'定时',external:'外部触发'})[source],true,nodes?{nodes,versions}:undefined,manualEnter);
     return reply;
   }}):null;
   function historyFailed(error){
@@ -111,6 +112,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     catch(e){task.historyError=true;historyFailed(e);return false;}
   }
   function notify(task){
+    if(task.state!=='running')delete task.waitingForEnter;
     persist(task);
     if(library&&task.id.startsWith('run-'))try{library.complete(task)}catch(e){historyFailed(e)}
     for(const ws of sockets.clients)if(ws.follow.has(task.id))snapshot(ws,task);
@@ -125,7 +127,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   const sendJob=(job,line)=>{
     job.round=++round;
     log('dispatch',job.result.id,round,workerPid);
-    worker.stdin.write((job.noVideo?'NO_VIDEO ':job.taskVideo?'TASK_VIDEO ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
+    worker.stdin.write((job.noVideo?'NO_VIDEO ':job.taskVideo?'TASK_VIDEO ':'')+(job.manualEnter?'MANUAL ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
   };
   async function prepare(job){
     const r=job.result;
@@ -223,8 +225,21 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       return;
     }
     if(resident && event==='DELIVERY'){
-      if(!active || active.probe || active.result.action!=='desktop' || Number(n)!==active.round || Number(pid)!==workerPid)return;
-      const m=/^DELIVERY \d+ \d+ (\d{1,7}) (?:(written|sent|working|invoke|legacy)|(enter_vk|enter_scan|button_key_vk) ([012]) (\d{1,10}))$/.exec(msg);
+      if(!active || (active.probe && active.probe!=='notepad') || active.result.action!=='desktop' || Number(n)!==active.round || Number(pid)!==workerPid)return;
+      const token=/^DELIVERY \d+ \d+ \d{1,7} (worker|sender|skydive|notepad) ([1-9]\d{0,9}) (-1|\d{1,6}) (-1|[01]) (-1|[01])$/.exec(msg);
+      if(token){
+        const [,role,id,level,elevation,uiAccess]=token;
+        const rid=Number(level),caller=role==='worker'||role==='sender';
+        if(role==='notepad' && active.probe!=='notepad')return;
+        const flag=v=>v==='-1'?null:v==='1';
+        const processes=active.result.processInfo??={};
+        processes[role]={pid:Number(id),integrityRid:rid<0?null:rid,
+          integrityLevel:rid<0?'unknown':rid>=16384?'System':rid>=12288?'High':rid>=8448?'Medium+':rid>=8192?'Medium':rid>=4096?'Low':'Untrusted',
+          tokenElevation:flag(elevation),tokenUIAccess:flag(uiAccess),
+          ...(caller?{workerPidMatch:Number(id)===workerPid}:{})};
+        return;
+      }
+      const m=/^DELIVERY \d+ \d+ (\d{1,7}) (?:(written|sent|working|manual_wait|manual_observed|invoke|legacy)|(enter_vk|enter_scan|button_key_vk) ([012]) (\d{1,10}))$/.exec(msg);
       if(!m)return;
       const trace=active.result.delivery??=[];
       if(trace.length<8)trace.push({ms:Number(m[1]),stage:m[2]??m[3],...(m[3]?{inserted:Number(m[4]),win32:Number(m[5])}:{})});
@@ -233,7 +248,10 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(resident && event==='STAGE'){
       if(active && !active.probe && active.result.action==='desktop' && Number(n)===active.round && Number(pid)===workerPid){
         const task=active.result;
-        if(reason==='sent' && !task.attempted){
+        if(reason==='manual_wait' && active.manualEnter && !task.attempted){
+          task.waitingForEnter=true;
+        }else if(reason==='sent' && !task.attempted){
+          delete task.waitingForEnter;
           task.attempted=true;task.submitted=true;
         }else if(reason==='working' && task.submitted)task.working=true;
       }
@@ -271,16 +289,16 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     presence();
     const r=active.result;
     if(r.action==='desktop'){
-      if(active.probe && event==='PASS' && reason===(active.probe==='draft'?'draft_cleaned':'draft_recovered') && /^\d+$/.test(elapsed) &&
+      if(active.probe && event==='PASS' && reason===(active.probe==='notepad'?'notepad_verified':active.probe==='draft'?'draft_cleaned':'draft_recovered') && /^\d+$/.test(elapsed) &&
          [attempted,submitted,working,stop].every(v=>v==='False') && verified==='True'){
-        Object.assign(r,{state:'verified',bridgeState:reason,source:'composer',verified:true,
+        Object.assign(r,{state:'verified',bridgeState:reason,source:active.probe==='notepad'?'notepad':'composer',verified:true,
           workerPid,elapsedMs:Number(elapsed),attempted:false,submitted:false,working:false,stopSent:false,recording:'off'});
         notify(r);active=null;
         if(draining)return abort('tray_exit');
         return dispatch();
       }
       const input=/^(enter_failed|button_key_failed)_([01])_([0-9]{1,10})_(vk|scan)$/.exec(reason);
-      if(input && event==='FAIL' && attempted==='True' && submitted==='False'){
+      if(input && event==='FAIL' && (attempted==='True'||active.probe==='notepad') && submitted==='False'){
         r.input={inserted:Number(input[2]),win32:Number(input[3]),mode:input[4]};
       }
       const observed=!active.probe&&attempted==='True'&&submitted==='True'&&working==='True'&&stop==='False'&&/^\d+$/.test(elapsed);
@@ -377,7 +395,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,taskVideo:true,queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,taskVideo:true,manualEnter:true,inputProbe:true,queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
       if(req.method!=='POST'||(!edge&&!plans&&req.url!=='/control'))return reply(405);
@@ -404,7 +422,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     const source=req.headers['x-relay-client'];
     submit(o,reply,source==='mcp'?'MCP':source==='ui'?'控制台':'HTTP');
   });
-  function submit(o,reply,channel='WebSocket',edge=false,graph){
+  function submit(o,reply,channel='WebSocket',edge=false,graph,manualEnter=false){
     if(library&&!edge)return reply(403,{error:'use_saved_trigger'});
     if(!graph && !['任务库','定时','外部触发'].includes(channel) && library && typeof o?.id==='string' && o.id.startsWith('run-'))return reply(400);
     if(edge&&o?.steps!==undefined&&(o?.app!=='auto'||o?.expected!==undefined||o?.probe!==undefined))return reply(400);
@@ -436,7 +454,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     const spec=edgeCommand||taskSpec(o);
     if(!spec)return reply(400);
     const old=tasks.get(o.id);
-    if(old)return old.line===spec[0] && old.noVideo===noVideo && old.taskVideo===taskVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
+    if(old)return old.line===spec[0] && old.manualEnter===manualEnter && old.noVideo===noVideo && old.taskVideo===taskVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
     if(draining)return reply(503,{error:'draining'});
     if(stopped||!workerPid)return reply(503,{error:'unavailable'});
     if(storageError)return reply(503,{error:'history_write_failed'});
@@ -456,7 +474,9 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
         if(['verified','review','cancelled','unverified'].includes(item.result.state)){tasks.delete(id);break;}
       }
     }
-    const j={noVideo,taskVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
+    const j={noVideo,taskVideo,manualEnter,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
+    if(manualEnter)j.result.manualEnter=true;
+    if(o.probe==='notepad')j.result.inputProbe=true;
     if(edge){j.check=!!o.expected;j.probe=o.probe;j.result.app=o.app??'auto';delete j.result.clicked;}
     if(spec[1]===null)j.token=randomBytes(12).toString('hex');
     if(graph){j.graph=graph;j.result.steps=[];j.result.stepCount=graph.nodes.length;}

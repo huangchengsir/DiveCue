@@ -40,7 +40,7 @@ class Mock extends RelayClient {
       commands.add(input!['action']);
       data.addAll({'state': 'ready', 'history': 'ready', 'failure': null});
     }
-    if (cmd == 'desktop') commands.add(input!['prompt']);
+    if (cmd == 'desktop') commands.add(input!['prompt'] ?? input['probe']);
     if (cmd == 'desktop') desktopJob = input;
     if (cmd.startsWith('get ')) return {'recordId': 'abc', 'text': '本次回答'};
     return Map.of(data);
@@ -48,6 +48,37 @@ class Mock extends RelayClient {
 }
 
 void main() {
+  testWidgets(
+    'notepad comparison requires confirmation and sends a fixed diagnostic',
+    (t) async {
+      final mock = Mock();
+      mock.data.addAll({
+        'state': 'ready',
+        'history': 'ready',
+        'failure': null,
+        'queued': 0,
+        'queue': [],
+        'inputProbe': true,
+      });
+      await t.pumpWidget(ConsoleApp(client: mock));
+      await t.pumpAndSettle();
+      await t.tap(find.byIcon(Icons.tune_rounded).first);
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('开始对照'));
+      await t.tap(find.text('开始对照'));
+      await t.pumpAndSettle();
+      expect(mock.commands, isEmpty);
+      await t.tap(find.widgetWithText(FilledButton, '开始对照'));
+      await t.pumpAndSettle();
+      expect(mock.commands, ['notepad']);
+      expect(
+        mock.desktopJob!.keys,
+        unorderedEquals(['id', 'action', 'app', 'probe']),
+      );
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('desktop lets Skydive choose apps by default', (t) async {
     final mock = Mock();
     mock.data.addAll({

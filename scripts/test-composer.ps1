@@ -49,4 +49,20 @@ foreach($scan in $false,$true){
         }
     }
 }
-Write-Output 'Composer rules and x64 input pairs OK'
+$flags=[Reflection.BindingFlags]'Static,NonPublic'
+$report=[Activator]::CreateInstance($type.Assembly.GetType('SkydiveBridge.Result',$true),$true)
+$type.GetMethod('DescribeSelf',$flags).Invoke($null,@($report,'sender'))
+$delivery=$report.GetType().GetField('Delivery',[Reflection.BindingFlags]'Instance,NonPublic').GetValue($report)
+if($delivery.Count -ne 1 -or $delivery[0] -notmatch "^\d+ sender $PID \d+ [01] [01]$"){throw 'Token diagnostics failed'}
+Write-Output $delivery[0]
+$hostType=$type.Assembly.GetType('SkydiveBridge.DiveCueHost',$true)
+$parser=$hostType.GetMethod('DesktopJob',$flags)
+foreach($sample in @('desktop ZGVtbw== -','MANUAL desktop ZGVtbw== -','MANUAL edge ZGVtbw== -','desktop notepad -')){
+    $job=$parser.Invoke($null,@($sample))
+    foreach($prop in 'ManualEnter','Notepad'){
+        $expected=if($prop -eq 'ManualEnter'){$sample.StartsWith('MANUAL ')}else{$sample -eq 'desktop notepad -'}
+        $actual=$job.GetType().GetProperty($prop,[Reflection.BindingFlags]'Instance,NonPublic').GetValue($job)
+        if($actual -ne $expected){throw "Unexpected $prop on $sample"}
+    }
+}
+Write-Output 'Composer rules, query-only token checks, command modes and x64 input pairs OK'

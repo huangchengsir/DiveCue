@@ -6,11 +6,13 @@ import 'package:relay_console/main.dart';
 class LibraryClient extends RelayClient {
   final rows = <RowData>[];
   int runs = 0;
+  bool manual = false;
   @override
   Future<RowData> invoke(String cmd, [RowData? input]) async {
     if (cmd == 'dashboard') {
       return {
         'library': true,
+        'manualEnter': true,
         'desktopApps': ['auto', 'msedge'],
         'desktopVideo': true,
         'taskVideo': true,
@@ -46,6 +48,7 @@ class LibraryClient extends RelayClient {
         rows.clear();
         return {'deleted': true};
       case 'run':
+        manual = input['manualEnter'] == true;
         runs++;
         return {'id': 'run-$runs', 'recordId': 'abc', 'state': 'review'};
       default:
@@ -100,7 +103,10 @@ void main() {
       expect(client.rows.single['task'].containsKey('recordMode'), false);
       expect(client.rows.single['task']['daily'], isNull);
       await tap(find.text('运行'));
+      await tap(find.text('本次手动按回车'));
       await tap(find.text('确认执行'));
+      expect(client.manual, true);
+      expect(client.rows.single['task'].containsKey('manualEnter'), false);
       expect(client.runs, 1);
       await tap(find.byTooltip('删除'));
       await tap(find.text('删除'));

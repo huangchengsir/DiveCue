@@ -34,6 +34,82 @@ async function setup(t,{initial='running',...options}={}){
  return {s,req,emit,lines,dir,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
   pass:(n,code=123456)=>{emit('MATCH '+n+' '+code);emit('PASS '+n+' 222 verified 100 True True True True False');}};
 }
+test('notepad control uses the same worker, verifies newline and never submits or records',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={id:'note',action:'desktop',app:'auto',probe:'notepad'};
+ await req('/desktop',job,403,false);
+ await req('/desktop',{...job,app:'msedge'},400);
+ await req('/desktop',{...job,prompt:'other'},400);
+ await req('/desktop',job,202);
+ assert.deepEqual(lines,['desktop notepad -']);
+ emit('DELIVERY 1 222 1 worker 222 12288 1 0');
+ emit('DELIVERY 1 222 1 skydive 444 8448 0 1');
+ emit('DELIVERY 1 222 2 notepad 333 8192 0 0');
+ emit('DELIVERY 1 222 3 sender 222 12288 1 0');
+ emit('DELIVERY 1 222 4 enter_vk 2 0');
+ emit('PASS 1 222 notepad_verified 600 False False False True False');
+ const receipt=await req('/tasks/note');
+ assert.equal(receipt.source,'notepad');assert.equal(receipt.verified,true);
+ assert.equal(receipt.recording,'off');assert.equal(receipt.submitted,false);
+ const row=(await req('/dashboard')).rows[0];
+ assert.equal(row.inputProbe,true);assert.equal(row.workerPid,222);
+ assert.equal(row.processInfo.sender.workerPidMatch,true);
+ assert.equal(row.processInfo.notepad.integrityLevel,'Medium');
+ assert.equal(row.processInfo.skydive.integrityLevel,'Medium+');
+ assert.equal(row.delivery[0].inserted,2);
+});
+test('process diagnostics preserve unknown flags, mismatches and both zero counts without prompt text',async t=>{
+ const {req,emit}=await setup(t);
+ await req('/desktop',{id:'enter',action:'desktop',app:'auto',prompt:'private'},202);
+ emit('DELIVERY 1 222 0 worker 222 12288 1 0');
+ emit('DELIVERY 1 222 1 skydive 333 -1 -1 1');
+ emit('DELIVERY 1 222 2 sender 777 8192 0 0');
+ emit('DELIVERY 1 222 3 enter_vk 0 0');
+ emit('DELIVERY 1 222 4 enter_scan 0 0');
+ emit('DELIVERY 2 222 5 sender 222 12288 1 0');
+ emit('DELIVERY 1 333 6 sender 222 12288 1 0');
+ emit('DELIVERY 1 222 7 sender 222 12288 1 0 private');
+ emit('FAIL 1 222 enter_failed_0_0_scan 890 True False False False False');
+ const row=(await req('/dashboard')).rows[0],p=row.processInfo;
+ assert.equal(p.sender.workerPidMatch,false);assert.equal(p.worker.tokenElevation,true);
+ assert.equal(p.skydive.tokenElevation,null);assert.equal(p.skydive.tokenUIAccess,true);
+ assert.equal(p.skydive.integrityRid,null);assert.equal(row.delivery.length,2);
+ assert.ok(!JSON.stringify(row).includes('private'));
+});
+test('manual Enter is one-shot, never stored or accepted externally, and waits for observed work',async t=>{
+ const {req,emit,lines}=await setup(t,{libraryFile:':memory:'});
+ const task={name:'check',app:'auto',prompt:'demo',record:false,external:true};
+ const {id,version}=await req('/library',{op:'save',task});
+ await req('/trigger',{id,manualEnter:true},400,false);
+ await req('/library',{op:'save',task:{...task,manualEnter:true}},400);
+ await req('/library',{op:'run',id,version,manualEnter:true},202);
+ const cmd='desktop '+Buffer.from('demo').toString('base64')+' -';
+ assert.deepEqual(lines,['NO_VIDEO MANUAL '+cmd]);
+ emit('STAGE 1 222 manual_wait');
+ const current=(await req('/dashboard')).current;
+ assert.equal(current.waitingForEnter,true);assert.ok(!current.submitted);
+ emit('STAGE 1 222 sent');emit('STAGE 1 222 working');
+ assert.equal((await req('/dashboard')).current.working,true);
+ emit('DELIVERY 1 222 123 manual_wait');
+ emit('DELIVERY 1 222 450 manual_observed');
+ emit('FAIL 1 222 finished_unverified 950 True True True False False');
+ const row=(await req('/dashboard')).rows[0];
+ assert.equal(row.state,'review');assert.equal(row.manualEnter,true);
+ assert.equal(row.delivery[1].stage,'manual_observed');
+ await req('/trigger',{id},202,false);
+ assert.equal(lines[1],'NO_VIDEO '+cmd);
+});
+test('manual timeout is unverified, paused, and never retries',async t=>{
+ const {req,emit,lines}=await setup(t,{libraryFile:':memory:'});
+ const {id,version}=await req('/library',{op:'save',task:{name:'check',app:'auto',prompt:'demo',record:false,external:false}});
+ const run=await req('/library',{op:'run',id,version,manualEnter:true},202);
+ emit('STAGE 1 222 manual_wait');
+ emit('FAIL 1 222 manual_timeout 60500 False False False False False');
+ const receipt=await req('/tasks/'+run.id);
+ assert.equal(receipt.submitted,false);assert.equal(receipt.state,'unverified');
+ assert.ok(!receipt.waitingForEnter);assert.equal((await req('/health')).state,'paused');
+ assert.equal(lines.length,1);
+});
 test('composer probe has a fixed command and never counts as a submitted task',async t=>{
  const {req,emit,lines}=await setup(t);
  const job={id:'selftest',action:'desktop',app:'msedge',probe:'draft'};

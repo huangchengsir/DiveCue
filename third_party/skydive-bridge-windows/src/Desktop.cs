@@ -96,6 +96,8 @@ namespace SkydiveBridge
             SetLastError(0);
             uint inserted=SendInput(2,pair,size);
             int error=Marshal.GetLastWin32Error();
+            // Sample the caller here, after preserving the exact SendInput result.
+            DescribeSelf(report,"sender");
             report.Trace(reason+(physical?"_scan":"_vk")+" "+inserted+" "+(inserted==2?0:unchecked((uint)error)));
             if(inserted!=2)throw new InputFailure(reason,inserted,error,physical);
         }
@@ -147,6 +149,59 @@ namespace SkydiveBridge
                 return Marshal.ReadInt32(sid, 8);
             }
             finally { Marshal.FreeHGlobal(data); CloseHandle(token); }
+        }
+
+        static int TokenFlag(IntPtr token,int kind,IntPtr data)
+        {
+            int size;
+            return GetTokenInformation(token,kind,data,4,out size) ? (Marshal.ReadInt32(data)==0?0:1) : -1;
+        }
+
+        internal static void DescribeSelf(Result report,string role)
+        {
+            using(var self=Process.GetCurrentProcess()) Describe(report,self.Id,role);
+        }
+
+        // Query only. Keep unknown values distinct from a non-elevated token.
+        internal static void Describe(Result report,int pid,string role)
+        {
+            int rid=-1,elevated=-1,uiAccess=-1;
+            IntPtr handle=OpenProcess(QueryLimitedInformation,false,pid);
+            if(handle!=IntPtr.Zero){
+                try {
+                    try { rid=Integrity(handle); } catch(BridgeError) {}
+                    IntPtr token;
+                    if(OpenProcessToken(handle,TokenQuery,out token)){
+                        IntPtr data=Marshal.AllocHGlobal(4);
+                        try {
+                            elevated=TokenFlag(token,20,data); // TokenElevation
+                            uiAccess=TokenFlag(token,26,data); // TokenUIAccess
+                        } finally { Marshal.FreeHGlobal(data); CloseHandle(token); }
+                    }
+                } finally { CloseHandle(handle); }
+            }
+            report.Trace(role+" "+pid+" "+rid+" "+elevated+" "+uiAccess);
+        }
+
+        // Only the classic Windows editor, never an arbitrary foreground control.
+        internal static IntPtr NotepadEdit(IntPtr window,int pid)
+        {
+            CheckWindow(window,pid);
+            IntPtr handle=OpenProcess(QueryLimitedInformation,false,pid);
+            if(handle==IntPtr.Zero)throw new BridgeError("process_inaccessible");
+            try {
+                int length=1024;
+                var path=new StringBuilder(length);
+                if(!QueryFullProcessImageName(handle,0,path,ref length) ||
+                   !String.Equals(path.ToString(),System.IO.Path.Combine(Environment.SystemDirectory,"notepad.exe"),StringComparison.OrdinalIgnoreCase) ||
+                   !HasClass(window,"Notepad"))throw new BridgeError("notepad_unsupported");
+                int rid=Integrity(handle);
+                if(rid<8192 || rid>=12288)throw new BridgeError("notepad_elevated");
+            } finally { CloseHandle(handle); }
+            IntPtr edit=FindWindowEx(window,IntPtr.Zero,"Edit",null);
+            if(edit==IntPtr.Zero)throw new BridgeError("notepad_unsupported");
+            CheckWindow(edit,pid);
+            return edit;
         }
 
         internal static void Verify(int pid)

@@ -129,21 +129,38 @@ Future<RowData> savePlan(
 String planError(Object e) => e is DispatchRejected
     ? e.message
     : e.toString().replaceFirst('Exception: ', '');
-Future<RowData> runPlan(RelayClient client, RowData row) => client.invoke(
-  'library',
-  {'op': 'run', 'id': row['id'], 'version': row['version']},
-);
+Widget manualOption(bool value, ValueChanged<bool?>? change) =>
+    CheckboxListTile(
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: const Text('本次手动按回车'),
+      subtitle: const Text('写入后等待 60 秒。核对指令后在 Skydive 按一次 Enter。不改变定时和外部触发。'),
+      value: value,
+      onChanged: change,
+    );
+
+Future<RowData> runPlan(
+  RelayClient client,
+  RowData row, {
+  bool manualEnter = false,
+}) => client.invoke('library', {
+  'op': 'run',
+  'id': row['id'],
+  'version': row['version'],
+  if (manualEnter) 'manualEnter': true,
+});
 
 class TaskLibrary extends StatefulWidget {
   const TaskLibrary({
     super.key,
     required this.client,
     required this.ready,
+    this.manualAvailable = false,
     required this.edit,
     required this.history,
   });
   final RelayClient client;
-  final bool ready;
+  final bool ready, manualAvailable;
   final ValueChanged<RowData> edit;
   final ValueChanged<String> history;
   @override
@@ -201,6 +218,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
         : task['record'] == true
         ? '默认录屏开启时将录制全部屏幕。'
         : '本次不录屏。';
+    bool manualEnter = false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -208,10 +226,22 @@ class _TaskLibraryState extends State<TaskLibrary> {
         scrollable: true,
         content: SizedBox(
           width: 420,
-          child: Text(
-            remove
-                ? '将删除「${task["name"]}」及其定时和外部触发设置，保留执行记录。'
-                : '${describePlan(task)}\n\n请收起敏感窗口并留出键鼠。$notice',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                remove
+                    ? '将删除「${task["name"]}」及其定时和外部触发设置，保留执行记录。'
+                    : '${describePlan(task)}\n\n请收起敏感窗口并留出键鼠。$notice',
+              ),
+              if (!remove && widget.manualAvailable)
+                StatefulBuilder(
+                  builder: (context, update) => manualOption(
+                    manualEnter,
+                    (v) => update(() => manualEnter = v!),
+                  ),
+                ),
+            ],
           ),
         ),
         actions: [
@@ -237,8 +267,16 @@ class _TaskLibraryState extends State<TaskLibrary> {
         });
         toast('任务已删除');
       } else {
-        final result = await runPlan(widget.client, row);
-        toast('中转已接单  ${result["id"]}');
+        final result = await runPlan(
+          widget.client,
+          row,
+          manualEnter: manualEnter,
+        );
+        toast(
+          manualEnter
+              ? '等待写入完成，看到提示后在 Skydive 按一次回车'
+              : '中转已接单  ${result["id"]}',
+        );
       }
     } catch (e) {
       toast(planError(e));

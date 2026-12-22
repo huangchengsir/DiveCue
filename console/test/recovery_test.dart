@@ -260,6 +260,18 @@ void main() {
           'action': 'desktop',
           'state': 'unverified',
           'reason': 'enter_failed',
+          'workerPid': 222,
+          'processInfo': {
+            'sender': {
+              'pid': 222,
+              'integrityLevel': 'High',
+              'integrityRid': 12288,
+              'workerPidMatch': true,
+              'tokenElevation': true,
+              'tokenUIAccess': false,
+              'prompt': 'private',
+            },
+          },
           'attempted': true,
           'submitted': false,
           'working': false,
@@ -284,6 +296,9 @@ void main() {
       expect(find.text('复制发送诊断'), findsOneWidget);
       final report = deliveryReport(client.data['rows'][0]);
       expect(report, contains('enter_vk'));
+      expect(report, contains('workerPidMatch'));
+      expect(report, contains('tokenUIAccess'));
+      expect(find.textContaining('实际按键进程'), findsOneWidget);
       expect(report, isNot(contains('private')));
       expect(report, isNot(contains('key-fail')));
       expect(client.ids, isEmpty);

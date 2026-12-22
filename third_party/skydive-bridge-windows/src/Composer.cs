@@ -12,10 +12,11 @@ namespace SkydiveBridge
         readonly IUIAutomation ui;
         readonly int pid;
         readonly IntPtr window;
-        internal Composer(IUIAutomation automation)
+        internal Composer(IUIAutomation automation,Result report=null)
         {
             ui = automation;
             window = Desktop.Window("Skydive", out pid);
+            if(report!=null)Desktop.Describe(report,pid,"skydive");
             Desktop.Verify(pid);
         }
 
@@ -98,6 +99,52 @@ namespace SkydiveBridge
 
         [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread, ref GuiThreadInfo info);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+
+        [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        static extern IntPtr SendMessageTimeout(IntPtr edit,uint message,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result);
+        // Classic multiline Edit may lack UIA ValuePattern. Query counts only.
+        static int EditCount(IntPtr edit,uint message){
+            IntPtr result;
+            if(SendMessageTimeout(edit,message,IntPtr.Zero,IntPtr.Zero,2,350,out result)==IntPtr.Zero)
+                throw new BridgeError("notepad_unsupported");
+            return result.ToInt32();
+        }
+
+        internal static void CheckNotepad(WaitHandle cancel,Result report)
+        {
+            int owner;
+            IntPtr target;
+            try{target=Desktop.Window("notepad",out owner);}
+            catch(BridgeError){throw new BridgeError("notepad_window");}
+            Desktop.Describe(report,owner,"notepad");
+            var edit=Desktop.NotepadEdit(target,owner);
+            const uint Length=0x000E,Lines=0x00BA;
+            if(EditCount(edit,Length)!=0 || EditCount(edit,Lines)!=1)throw new BridgeError("notepad_not_empty");
+            // The operator brings the empty window forward. Never force focus.
+            var wait=Stopwatch.StartNew();
+            while(Desktop.GetForegroundWindow()!=target && wait.ElapsedMilliseconds<15000)
+                if(cancel.WaitOne(100))throw new BridgeError("cancelled");
+            if(cancel.WaitOne(350))throw new BridgeError("cancelled");
+            if(Desktop.NotepadEdit(target,owner)!=edit || EditCount(edit,Length)!=0)
+                throw new BridgeError("notepad_focus");
+            var info=new GuiThreadInfo{Size=Marshal.SizeOf(typeof(GuiThreadInfo))};
+            foreach(int key in new[]{1,2,13,16,17,18,91,92})
+                if(GetAsyncKeyState(key)<0)throw new BridgeError("key_held");
+            if(!GetGUIThreadInfo(0,ref info) || info.Active!=target || info.Focus!=edit || info.MenuOwner!=IntPtr.Zero)
+                throw new BridgeError("notepad_focus");
+            Desktop.PressEnter(target,false,report);
+            for(int i=0;i<12 && !cancel.WaitOne(80);i++){
+                Desktop.CheckWindow(edit,owner);
+                int size=EditCount(edit,Length);
+                if((size==2 || size==1) && EditCount(edit,Lines)==2){
+                    report.verified=true;
+                    report.state="notepad_verified";
+                    return;
+                }
+                if(size!=0)break;
+            }
+            throw new BridgeError("notepad_unconfirmed");
+        }
 
         internal static bool IsSend(string id,string name)
         {
@@ -221,7 +268,7 @@ namespace SkydiveBridge
                 return SameRichText(visible,message);
             }catch(COMException){return false;}
         }
-        static bool Exact(View v,string message,bool edge)
+        internal static bool Exact(View v,string message,bool edge)
         {
             return !v.SavedDraft && EditorMatches(v,message,edge);
         }
@@ -420,7 +467,7 @@ namespace SkydiveBridge
             throw new BridgeError("probe_failed");
         }
 
-        internal void Submit(string message, WaitHandle cancel, Result report, bool edge=false, bool probe=false)
+        internal void Submit(string message, WaitHandle cancel, Result report, bool edge=false, bool probe=false, bool manual=false)
         {
             if (cancel.WaitOne(0)) throw new BridgeError("cancelled");
             var view = Read();
@@ -460,6 +507,11 @@ namespace SkydiveBridge
                     throw new BridgeError("probe_cancelled");
                 }
                 report.Trace("written");
+                if(manual){
+                    if(cancel.WaitOne(200))throw new BridgeError("cancelled_before_send");
+                    if(!Exact(Read(),message,edge))throw new BridgeError("manual_changed");
+                    return;
+                }
                 SendWritten(editor,message,cancel,report,edge);
             }
             catch { UndoOwnDraft(editor,message,report,edge); throw; }
