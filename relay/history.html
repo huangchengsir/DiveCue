@@ -61,7 +61,11 @@ if(r.reason==='draft_recovered')return '已清理匹配的旧指令，未发送�
 if(r.state==='review')return 'Skydive 已结束，请在目标应用核对实际结果。';
 if(r.action==='desktop'&&r.state==='verified')return 'Edge 窗口中新出现了预期文字，具体操作结果请在网站内核对。';
 const reason={tray_exit:'中转正在退出。',invalid_argument:'前序结果无法作为下一个查询的参数。',no_data:'没有查询到可用字段。',tool_changed:'查询配置已更改或删除。请重新核对接口后再提交。',tool_failed:'接口未返回可用字段。请先在调试器核对状态码和返回路径。',history_write_failed:'执行记录写入失败，请检查存储空间和目录权限。',draft_present:'Skydive 输入框有草稿，请先保存。',timeout:'等待回执超时。请先核对官方客户端的执行结果。',composer_not_open:'请先打开 Skydive 文字面板。',relay_closed:'中转已关闭。',worker_exit:'工作进程已退出。'}[r.reason];
-const sent=r.submitted===false?'未向 Skydive 发送。':r.submitted===true?'已发给 Skydive，请勿重复提交。':'是否已发送尚不明确，请先核对。';
+if(r.input){
+ const hint=r.input.inserted===0?'Windows 未接收按键，请检查输入框。':'可能已触发发送，请勿重复派发。';
+ return hint+' 按键事件 '+r.input.inserted+'/2 · '+r.input.mode+' · Win32 '+r.input.win32+' · '+r.reason;
+}
+const sent=r.attempted===true&&!r.working?'已尝试发送，请先核对。':r.submitted===false?'未向 Skydive 发送。':r.submitted===true?'已发给 Skydive，请勿重复提交。':'是否已发送尚不明确，请先核对。';
 if(r.answer)return r.answer;
 if(r.state==='verified')return '窗口回执已核验。记录索引不保存问题和回答正文。';
 if(r.state==='queued'||r.state==='running')return '当前是本地快照。刷新后查看最新进度。';
@@ -69,7 +73,7 @@ return (r.state==='cancelled'?'任务已取消，未派发。':sent)+(reason||(r
 }
 function report(r){
 const failed=['failed','missing'].includes(r.recording);
-const sent=r.submitted===false||r.state==='cancelled'?'未发送':r.submitted||r.state==='verified'?'已发送':r.state==='queued'?'等待派发':'尚未确认';
+const sent=r.attempted&&!r.working&&r.input?.inserted!==0?'尚未确认':r.submitted===false||r.state==='cancelled'?'未发送':r.submitted||r.state==='verified'?'已发送':r.state==='queued'?'等待派发':'尚未确认';
 const clip=r.recording==='expired'?'已按保留策略清理':r.recording==='failed'?'保存失败':r.recording==='missing'?'文件缺失':r.recording==='off'?'录制已关闭':sent==='未发送'?'未开始录制':'没有可用录像';
 const line=(label,value,alert=false)=>'<div class="log between"><span class="muted">'+label+'</span><span class="'+(alert?'notice':'')+'">'+esc(value)+'</span></div>';
 const heading=failed?'录像不可用':r.state==='cancelled'?'任务未派发':r.state==='verified'?'执行已完成':'执行状态';

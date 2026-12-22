@@ -178,6 +178,13 @@ internal sealed class RelayTray : IDisposable {
         else if(!ok)icon.ShowBalloonTip(5500,"DiveCue · 已暂停",FailureHint(detail)+"（"+detail+"）请核对执行记录。",ToolTipIcon.Warning);
     }
     static string FailureHint(string detail){
+        var input=Regex.Match(detail,@"\A(enter|button_key)_failed_([01])_([0-9]{1,10})_(vk|scan)\z");
+        if(input.Success){
+            string count=input.Groups[2].Value;
+            string code=input.Groups[3].Value;
+            return "Windows 接收 "+count+"/2 个按键事件"+(code=="0"?"":"，错误 "+code)+"。"+
+                (count=="1"?"可能已触发，请勿重发。":"请检查输入框。");
+        }
         switch(detail){
             case "draft_present":return "已有草稿，未覆盖。";
             case "draft_changed":return "输入框内容变化，未发送。";

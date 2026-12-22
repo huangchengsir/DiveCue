@@ -1550,8 +1550,10 @@ class _StudioState extends State<Studio> {
           ],
           if (failed)
             Text(
-              failures[receipt!['reason']] ??
+              inputDiagnostic(receipt!) ??
+                  failures[receipt!['reason'] ?? receipt!['bridgeState']] ??
                   receipt!['reason'] ??
+                  receipt!['bridgeState'] ??
                   '未能核验，请查看执行记录。',
               style: type(13, color: red),
             ),

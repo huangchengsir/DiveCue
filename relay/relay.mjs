@@ -222,6 +222,14 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       for(const ws of sockets.clients)if(ws.follow.has(active.result.id))send(ws,{type:'task.tool',task:active.result});
       return;
     }
+    if(resident && event==='DELIVERY'){
+      if(!active || active.probe || active.result.action!=='desktop' || Number(n)!==active.round || Number(pid)!==workerPid)return;
+      const m=/^DELIVERY \d+ \d+ (\d{1,7}) (?:(written|sent|working|invoke|legacy)|(enter_vk|enter_scan|button_key_vk) ([012]) (\d{1,10}))$/.exec(msg);
+      if(!m)return;
+      const trace=active.result.delivery??=[];
+      if(trace.length<8)trace.push({ms:Number(m[1]),stage:m[2]??m[3],...(m[3]?{inserted:Number(m[4]),win32:Number(m[5])}:{})});
+      return;
+    }
     if(resident && event==='STAGE'){
       if(active && !active.probe && active.result.action==='desktop' && Number(n)===active.round && Number(pid)===workerPid){
         const task=active.result;
@@ -271,16 +279,20 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
         if(draining)return abort('tray_exit');
         return dispatch();
       }
+      const input=/^(enter_failed|button_key_failed)_([01])_([0-9]{1,10})_(vk|scan)$/.exec(reason);
+      if(input && event==='FAIL' && attempted==='True' && submitted==='False'){
+        r.input={inserted:Number(input[2]),win32:Number(input[3]),mode:input[4]};
+      }
       const observed=!active.probe&&attempted==='True'&&submitted==='True'&&working==='True'&&stop==='False'&&/^\d+$/.test(elapsed);
       const matched=observed&&active.check&&event==='PASS'&&reason==='verified'&&verified==='True';
       const review=observed&&!active.check&&event==='FAIL'&&reason==='finished_unverified'&&verified==='False';
-      Object.assign(r,{state:matched?'verified':review?'review':'unverified',bridgeState:reason,
+      Object.assign(r,{state:matched?'verified':review?'review':'unverified',bridgeState:r.input?input[1]:reason,
         workerPid,elapsedMs:Number(elapsed),attempted:attempted==='True',submitted:submitted==='True',
         working:working==='True',verified:matched,stopSent:stop==='True',recording:r.recording??'off'});
       if(matched)r.source='window_text';
       notify(r);active=null;
       if(draining)return abort('tray_exit');
-      if(!matched&&!review){paused=true;if(!storageError)failure=reason;cancelQueue();return;}
+      if(!matched&&!review){paused=true;if(!storageError)failure=r.bridgeState;cancelQueue();return;}
       return dispatch();
     }
     const ok=event==='PASS' && reason==='verified' && r.clicked && (!r.tool||r.toolState==='ok') && [attempted,submitted,working,verified].every(v=>v==='True') && stop==='False' && /^\d+$/.test(elapsed);

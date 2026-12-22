@@ -112,6 +112,8 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     for(const field of ['attempted','submitted','working']){
       if(typeof result[field]==='boolean')row[field]=result[field];
     }
+    if(result.input)row.input=result.input;
+    if(result.delivery)row.delivery=result.delivery;
     row.elapsedMs=result.elapsedMs;
     row.reason=result.reason??result.bridgeState;
     if(clip.test(result.recording)){

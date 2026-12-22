@@ -109,6 +109,7 @@ internal static class DiveCueHost {
                         var edge=DesktopJob(line);
                         edge.Progress=phase=>output.WriteLine("STAGE "+i+" "+Pid+" "+phase);
                         var result=ExecuteOnce(edge,cancel);
+                        foreach(var item in result.Delivery)output.WriteLine("DELIVERY "+i+" "+Pid+" "+item);
                         bool matched=edge.Probe||edge.Recover ? result.verified && !result.attempted && !result.submitted :
                             result.verified && result.submitted && result.working_observed;
                         output.WriteLine((matched?"PASS ":"FAIL ")+i+" "+Pid+" "+result.state+" "+result.elapsed_ms+" "+
@@ -183,7 +184,10 @@ internal static class DiveCueHost {
                                         writer.WriteLine(line);
                                         result=reader.ReadLine();
                                         string prefix="STAGE "+i+" "+proc.Id+" ";
-                                        while(result==prefix+"sent" || result==prefix+"working"){
+                                        string trace="DELIVERY "+i+" "+proc.Id+" ";
+                                        while(result==prefix+"sent" || result==prefix+"working" ||
+                                            (result!=null && result.StartsWith(trace,StringComparison.Ordinal) &&
+                                             Regex.IsMatch(result.Substring(trace.Length),@"\A\d{1,7} (?:written|sent|working|invoke|legacy|(?:enter_vk|enter_scan|button_key_vk) [012] \d{1,10})\z"))){
                                             Emit(result);
                                             result=reader.ReadLine();
                                         }

@@ -250,6 +250,54 @@ void main() {
     },
   );
 
+  testWidgets(
+    'incomplete Enter shows the event count without claiming success',
+    (t) async {
+      final client = TextFixture();
+      client.data['rows'] = [
+        {
+          'id': 'key-fail',
+          'action': 'desktop',
+          'state': 'unverified',
+          'reason': 'enter_failed',
+          'attempted': true,
+          'submitted': false,
+          'working': false,
+          'input': {'mode': 'vk', 'inserted': 1, 'win32': 0},
+          'delivery': [
+            {
+              'stage': 'enter_vk',
+              'ms': 800,
+              'inserted': 1,
+              'win32': 0,
+              'prompt': 'private',
+            },
+          ],
+        },
+      ];
+      await t.pumpWidget(ConsoleApp(client: client));
+      await t.pumpAndSettle();
+      await tap(t, find.byIcon(Icons.history_rounded).first);
+      await tap(t, find.text('key-fail'));
+      expect(find.textContaining('Windows 接收 1/2'), findsOneWidget);
+      expect(find.textContaining('请勿重发'), findsOneWidget);
+      expect(find.text('复制发送诊断'), findsOneWidget);
+      final report = deliveryReport(client.data['rows'][0]);
+      expect(report, contains('enter_vk'));
+      expect(report, isNot(contains('private')));
+      expect(report, isNot(contains('key-fail')));
+      expect(client.ids, isEmpty);
+      expect(
+        inputDiagnostic({
+          'input': {'mode': 'scan', 'inserted': 0, 'win32': 5},
+        }),
+        contains('扫描码 · Win32 5'),
+      );
+      expect(inputDiagnostic({'reason': 'enter_failed'}), isNull);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('review desktop video from history without resubmitting', (
     t,
   ) async {

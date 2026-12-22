@@ -115,6 +115,32 @@ test('desktop recordings follow the correct round, including failed verification
  assert.equal(last.video,video);
  assert.equal(lines.length,3);
 });
+for(const [inserted,win32,mode] of [[0,5,'vk'],[0,0,'scan'],[1,0,'vk']]){
+ test('desktop input failure keeps diagnostic and pauses without redispatch '+[inserted,win32,mode],async t=>{
+  const {req,emit,lines}=await setup(t);
+  const job={id:'key-test',action:'desktop',app:'auto',prompt:'计算'};
+  await req('/desktop',job,202);
+  emit('DELIVERY 2 222 250 written');
+  emit('DELIVERY 1 111 350 written');
+  emit('DELIVERY 1 222 360 private_text');
+  emit('DELIVERY 1 222 380 written');
+  if(mode==='scan')emit('DELIVERY 1 222 700 enter_vk 0 0');
+  emit('DELIVERY 1 222 800 enter_'+mode+' '+inserted+' '+win32);
+  emit('FAIL 1 222 enter_failed_'+inserted+'_'+win32+'_'+mode+' 850 True False False False False');
+  const receipt=await req('/tasks/key-test');
+  assert.equal(receipt.bridgeState,'enter_failed');
+  assert.equal(receipt.state,'unverified');
+  assert.deepEqual(receipt.input,{inserted,win32,mode});
+  const d=await req('/dashboard');
+  assert.equal(d.state,'paused');
+  assert.equal(d.failure,'enter_failed');
+  assert.deepEqual(d.rows[0].input,receipt.input);
+  assert.deepEqual(d.rows[0].delivery,[{ms:380,stage:'written'},...(mode==='scan'?[{ms:700,stage:'enter_vk',inserted:0,win32:0}]:[]),{ms:800,stage:'enter_'+mode,inserted,win32}]);
+  assert.equal(d.rows[0].reason,'enter_failed');
+  await req('/desktop',job,200);
+  assert.equal(lines.length,1);
+ });
+}
 test('desktop delivery distinguishes acceptance, send and observed work for the same round',async t=>{
  const {req,emit,lines}=await setup(t);
  await req('/desktop',{action:'desktop',id:'one',prompt:'计算'},202);

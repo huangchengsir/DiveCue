@@ -8,6 +8,9 @@ function Test-ComposerRule([string]$Name, [object[]]$Values, $Expected) {
     if($rule.Invoke($null,$Values) -cne $Expected){throw "$Name failed: $Values"}
 }
 Test-ComposerRule IsSend @('SendButton','') $true
+Test-ComposerRule IsSend @('SendMessageButton','') $true
+Test-ComposerRule IsSend @('Voice','麦克风') $false
+Test-ComposerRule IsSend @('','提交任务') $true
 Test-ComposerRule IsSend @('','发送消息（Enter）') $true
 Test-ComposerRule IsSend @('','Send task (Enter)') $true
 Test-ComposerRule IsSend @('SavedDraft','继续编辑') $false
@@ -24,4 +27,26 @@ Test-ComposerRule SelectSend @($true,$true,$false,$false,$true,950L) 'space'
 Test-ComposerRule SelectSend @($true,$true,$false,$false,$false,950L) 'button_not_invokable'
 Test-ComposerRule SelectSend @($false,$false,$false,$true,$false,950L) 'enter'
 Test-ComposerRule SelectSend @($false,$false,$false,$false,$false,950L) 'send_not_available'
-Write-Output 'Composer rules OK'
+$type=$type.Assembly.GetType('SkydiveBridge.Desktop',$true)
+foreach($err in 0,87,170,1237){
+    Test-ComposerRule CanRetryEnter @([uint32]0,$err) $true
+    Test-ComposerRule CanRetryEnter @([uint32]1,$err) $false
+    Test-ComposerRule CanRetryEnter @([uint32]2,$err) $false
+}
+foreach($err in 5,6,50,998){
+    Test-ComposerRule CanRetryEnter @([uint32]0,$err) $false
+}
+$pair=$type.GetMethod('KeyPair',[Reflection.BindingFlags]'Static,NonPublic')
+foreach($scan in $false,$true){
+    $keys=$pair.Invoke($null,@([uint16]13,[uint16]28,$scan))
+    $flags=if($scan){8}else{0}
+    $virtual=if($scan){0}else{13}
+    if($keys.Length -ne 2 -or [Runtime.InteropServices.Marshal]::SizeOf($keys[0]) -ne 40){throw 'Invalid x64 INPUT layout'}
+    for($i=0;$i -lt 2;$i++){
+        foreach($entry in @{Type=1;Key=$virtual;Scan=28;Flags=($flags+2*$i)}.GetEnumerator()){
+            $value=$keys[$i].GetType().GetField($entry.Key,[Reflection.BindingFlags]'Instance,NonPublic').GetValue($keys[$i])
+            if($value -ne $entry.Value){throw "Invalid key field $($entry.Key)"}
+        }
+    }
+}
+Write-Output 'Composer rules and x64 input pairs OK'

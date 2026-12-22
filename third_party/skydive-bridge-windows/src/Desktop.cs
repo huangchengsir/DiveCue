@@ -58,20 +58,46 @@ namespace SkydiveBridge
             [FieldOffset(12)] internal uint Flags;
         }
 
-        [DllImport("user32.dll")]
-        static extern uint SendInput(uint count, Input[] inputs, int size);
+        [DllImport("user32.dll", SetLastError=true)]
+        static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+        [DllImport("kernel32.dll", ExactSpelling=true)]
+        static extern void SetLastError(uint code);
 
-        internal static void PressEnter(IntPtr window){ Press(window,13,28,"enter_failed"); }
-        internal static void PressSpace(IntPtr window){ Press(window,32,57,"button_key_failed"); }
-        static void Press(IntPtr window,ushort key,ushort scan,string reason)
-        {
-            const uint Keyboard = 1, KeyUp = 2;
-            var pair = new[] {
-                new Input { Type = Keyboard, Key = key, Scan = scan },
-                new Input { Type = Keyboard, Key = key, Scan = scan, Flags = KeyUp }
+        internal sealed class InputFailure : Exception {
+            internal readonly uint Inserted;
+            internal readonly int Error;
+            internal InputFailure(string key,uint inserted,int error,bool scan)
+                :base(key+"_failed_"+inserted+"_"+unchecked((uint)error)+(scan?"_scan":"_vk")){
+                Inserted=inserted;
+                Error=error;
+            }
+        }
+        internal static bool CanRetryEnter(uint inserted,int error){
+            // Never repeat a possible key-down, or retry access denial.
+            return inserted==0 && (error==0 || error==87 || error==170 || error==1237);
+        }
+        internal static void PressEnter(IntPtr window,bool scan,Result report){ Press(window,13,28,"enter",scan,report); }
+        internal static void PressSpace(IntPtr window,Result report){ Press(window,32,57,"button_key",false,report); }
+        static Input[] KeyPair(ushort key,ushort scan,bool physical){
+            const uint Keyboard=1, KeyUp=2, ScanCode=8;
+            uint flags=physical?ScanCode:0;
+            if(physical)key=0;
+            return new[] {
+                new Input { Type = Keyboard, Key = key, Scan = scan, Flags=flags },
+                new Input { Type = Keyboard, Key = key, Scan = scan, Flags=flags|KeyUp }
             };
+        }
+        static void Press(IntPtr window,ushort key,ushort scan,string reason,bool physical,Result report)
+        {
+            var pair=KeyPair(key,scan,physical);
+            int size=Marshal.SizeOf(typeof(Input));
             if (GetForegroundWindow() != window) throw new BridgeError("focus_denied");
-            if (SendInput(2, pair, Marshal.SizeOf(typeof(Input))) != 2) throw new BridgeError(reason);
+            // .NET Framework preserves stale last-error values across P/Invokes.
+            SetLastError(0);
+            uint inserted=SendInput(2,pair,size);
+            int error=Marshal.GetLastWin32Error();
+            report.Trace(reason+(physical?"_scan":"_vk")+" "+inserted+" "+(inserted==2?0:unchecked((uint)error)));
+            if(inserted!=2)throw new InputFailure(reason,inserted,error,physical);
         }
 
         static bool HasClass(IntPtr window, string expected)

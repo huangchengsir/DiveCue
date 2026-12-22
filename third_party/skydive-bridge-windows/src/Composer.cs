@@ -102,12 +102,13 @@ namespace SkydiveBridge
         internal static bool IsSend(string id,string name)
         {
             // Exact UIA IDs also work with localized or icon-only composers.
-            if(id=="Send" || id=="SendButton" || id=="SendTask" || id=="SendMessage")return true;
+            if(id=="Send" || id=="SendButton" || id=="SendTask" || id=="SendMessage"
+                || id=="SendTaskButton" || id=="SendMessageButton" || id=="SendPromptButton")return true;
             var label=(name??"").Trim().ToLowerInvariant();
             foreach(var suffix in new[]{" (enter)","(enter)","（enter）","（回车）"," (return)",", enter","，回车"})
                 if(label.EndsWith(suffix,StringComparison.Ordinal))label=label.Substring(0,label.Length-suffix.Length).TrimEnd();
-            return label=="send" || label=="send message" || label=="send task" || label=="send to skydive"
-                || label.StartsWith("send, ",StringComparison.Ordinal) || label=="发送" || label=="发送消息" || label=="发送任务" || label=="发送给 skydive"
+            return label=="send" || label=="send prompt" || label=="submit task" || label=="send message" || label=="send task" || label=="send to skydive"
+                || label.StartsWith("send, ",StringComparison.Ordinal) || label=="发送" || label=="发送消息" || label=="发送任务" || label=="提交任务" || label=="发送给 skydive"
                 || label=="傳送" || label=="傳送訊息" || label=="傳送任務";
         }
 
@@ -129,8 +130,7 @@ namespace SkydiveBridge
             return EnterHint(editor.CurrentAutomationId,editor.CurrentHelpText);
         }
 
-        // A disabled send control must never be bypassed by Enter. An actual
-        // Invoke/SendInput attempt consumes the single send for this job.
+        // Disabled buttons block keyboard submission. A possible send is never repeated.
         internal static string SelectSend(bool button,bool enabled,bool invokable,bool enter,bool focusable,long ms)
         {
             if(ms<400)return "wait";
@@ -164,12 +164,12 @@ namespace SkydiveBridge
             if(cancel.WaitOne(0))throw new BridgeError("cancelled_before_send");
             if(ui.CompareElements(button,ui.GetFocusedElement())==0)throw new BridgeError("focus_denied");
             report.attempted=true;
-            Desktop.PressSpace(window);
+            Desktop.PressSpace(window,report);
         }
 
         // SendInput uses foreground focus. Check both UIA and the native input site
         // immediately before the single key pair. Do not retry an uncertain send.
-        void Enter(View view, string message, WaitHandle cancel, Result report, bool edge)
+        void Enter(View view, string message, WaitHandle cancel, Result report, bool edge, bool scan)
         {
             var info = new GuiThreadInfo { Size = Marshal.SizeOf(typeof(GuiThreadInfo)) };
             if (view.Editor.CurrentHasKeyboardFocus == 0 || view.Editor.CurrentIsOffscreen != 0
@@ -186,7 +186,7 @@ namespace SkydiveBridge
             if (cancel.WaitOne(0)) throw new BridgeError("cancelled_before_send");
             if (Desktop.GetForegroundWindow() != window) throw new BridgeError("focus_denied");
             report.attempted = true;
-            Desktop.PressEnter(window);
+            Desktop.PressEnter(window,scan,report);
         }
 
         // WinUI can expose a final paragraph marker or a rich hyperlink in Value.
@@ -459,6 +459,7 @@ namespace SkydiveBridge
                     if(!Exact(Read(),message,true))throw new BridgeError("probe_write_mismatch");
                     throw new BridgeError("probe_cancelled");
                 }
+                report.Trace("written");
                 SendWritten(editor,message,cancel,report,edge);
             }
             catch { UndoOwnDraft(editor,message,report,edge); throw; }
@@ -490,8 +491,11 @@ namespace SkydiveBridge
                 var button=view.Send;
                 bool enabled=button!=null && button.CurrentIsEnabled!=0;
                 var invoke=enabled ? button.GetCurrentPattern(10000) as IUIAutomationInvokePattern : null;
-                var method=SelectSend(button!=null,enabled,invoke!=null,invoke==null && SupportsEnter(editor),
-                    enabled && invoke==null && button.CurrentIsKeyboardFocusable!=0,timer.ElapsedMilliseconds);
+                // Some providers expose the default button action only through MSAA.
+                var legacy=enabled && invoke==null ? button.GetCurrentPattern(10018) as IUIAutomationLegacyIAccessiblePattern : null;
+                bool actionable=invoke!=null || (legacy!=null && !String.IsNullOrWhiteSpace(legacy.CurrentDefaultAction));
+                var method=SelectSend(button!=null,enabled,actionable,!actionable && SupportsEnter(editor),
+                    enabled && !actionable && button.CurrentIsKeyboardFocusable!=0,timer.ElapsedMilliseconds);
                 if(method!="invoke" && method!="enter" && method!="space"){
                     if(method!="wait")unavailable=method;
                     continue;
@@ -502,7 +506,17 @@ namespace SkydiveBridge
                     PressSendButton(view,message,cancel,report,edge);
                 }else if(method=="enter"){
                     // Wait for transient modifiers/focus to settle only before the first attempt.
-                    try{Enter(view,message,cancel,report,edge);}
+                    try{Enter(view,message,cancel,report,edge,false);}
+                    catch(Desktop.InputFailure failure){
+                        if(!Desktop.CanRetryEnter(failure.Inserted,failure.Error) || view.Send!=null)throw;
+                        // No key reached the queue. Revalidate before exactly one scan-code pair.
+                        if(cancel.WaitOne(400))throw new BridgeError("cancelled_before_send");
+                        var latest=Read();
+                        if(latest.Editor==null || ui.CompareElements(latest.Editor,editor)==0 ||
+                           !Exact(latest,message,edge) || !SupportsEnter(latest.Editor) || latest.Send!=null)throw;
+                        Desktop.Verify(pid);
+                        Enter(latest,message,cancel,report,edge,true);
+                    }
                     catch(BridgeError e){
                         if(report.attempted || (e.Message!="key_held" && e.Message!="focus_denied"))throw;
                         unavailable=e.Message;
@@ -515,7 +529,9 @@ namespace SkydiveBridge
                     if (!Exact(view,message,edge)) throw new BridgeError("draft_changed");
                     if (cancel.WaitOne(0)) throw new BridgeError("cancelled_before_send");
                     report.attempted=true;
-                    invoke.Invoke();
+                    report.Trace(invoke!=null?"invoke":"legacy");
+                    if(invoke!=null)invoke.Invoke();
+                    else legacy.DoDefaultAction();
                 }
                 report.submitted=true;
                 return;

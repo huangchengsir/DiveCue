@@ -82,6 +82,64 @@ const failures = {
   'skydive_missing': '未检测到 Skydive 进程',
   'skydive_unknown': 'Skydive 进程检测异常',
 };
+String deliveryReport(RowData row) {
+  final trace = row['delivery'] as List? ?? [];
+  return const JsonEncoder.withIndent('  ').convert({
+    for (final key in [
+      'state',
+      'reason',
+      'elapsedMs',
+      'attempted',
+      'submitted',
+      'working',
+    ])
+      if (row.containsKey(key)) key: row[key],
+    'delivery': [
+      for (final event in trace.whereType<Map>())
+        {
+          for (final key in ['ms', 'stage', 'inserted', 'win32'])
+            if (event.containsKey(key)) key: event[key],
+        },
+    ],
+  });
+}
+
+String deliveryLine(Map event) {
+  final stage =
+      const {
+        'written': '已写入输入框',
+        'sent': '已操作发送控件',
+        'working': '观察到执行',
+        'invoke': '调用发送按钮',
+        'legacy': '调用按钮默认操作',
+        'enter_vk': '回车 · 虚拟键',
+        'enter_scan': '回车 · 扫描码',
+        'button_key_vk': '激活发送按钮',
+      }[event['stage']] ??
+      '发送检查';
+  final count = event['inserted'];
+  final code = event['win32'];
+  return '${event["ms"]} ms   $stage${count == null ? "" : " · $count/2"}${count == null || count == 2 ? "" : " · Win32 $code"}';
+}
+
+String? inputDiagnostic(RowData row) {
+  final input = row['input'];
+  if (input is! Map || input['inserted'] is! int || input['win32'] is! int) {
+    return null;
+  }
+  final count = input['inserted'];
+  final mode = input['mode'] == 'scan' ? '扫描码' : '虚拟键';
+  final code = input['win32'];
+  final advice = count == 1
+      ? '可能已触发，请勿重发。'
+      : switch (code) {
+          5 => '系统拒绝访问，请检查启动授权。',
+          0 => '系统未提供具体错误，请检查当前桌面的输入状态。',
+          _ => '请检查当前桌面的输入状态。',
+        };
+  return 'Windows 接收 $count/2 个按键事件 · $mode · Win32 $code\n$advice';
+}
+
 const issues = {
   'ENOSPC': '磁盘空间不足',
   'EPERM': '记录文件被占用或无权替换',
@@ -1009,7 +1067,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.8', 11, muted),
+                    txt('Windows   /   v0.3.9', 11, muted),
                   ],
                 ),
               ),
@@ -1546,11 +1604,12 @@ class _HomeState extends State<Home> {
                   gap(15),
                 ] else if (r['action'] == 'desktop') ...[
                   Text(
-                    r['reason'] == 'local_complete'
-                        ? '流程已在本机完成，未操作桌面。'
-                        : r['state'] == 'verified'
-                        ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
-                        : '请在目标应用中核对实际结果。',
+                    inputDiagnostic(r) ??
+                        (r['reason'] == 'local_complete'
+                            ? '流程已在本机完成，未操作桌面。'
+                            : r['state'] == 'verified'
+                            ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
+                            : '请在目标应用中核对实际结果。'),
                   ),
                   gap(15),
                 ] else if (answer != null) ...[
@@ -1564,7 +1623,9 @@ class _HomeState extends State<Home> {
                     r['attempted'] != null &&
                     r['state'] != 'verified')
                   Text(
-                    r['working'] == true
+                    r['input']?['inserted'] == 0
+                        ? '按键未送达 Skydive'
+                        : r['working'] == true
                         ? '已观察到 Skydive 开始执行'
                         : r['attempted'] == true
                         ? '已尝试发送，未确认 Skydive 开始执行'
@@ -1587,6 +1648,21 @@ class _HomeState extends State<Home> {
                   ),
                 if (r['toolError'] != null)
                   Text(r['toolError'], style: type(13, color: red)),
+                if (r['delivery'] is List) ...[
+                  gap(12),
+                  for (final event in (r['delivery'] as List).whereType<Map>())
+                    Text(deliveryLine(event), style: type(13, color: muted)),
+                  TextButton.icon(
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('复制发送诊断'),
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: deliveryReport(r)),
+                      );
+                      toast('已复制发送诊断，不含任务正文');
+                    },
+                  ),
+                ],
                 const Divider(height: 30),
                 for (final e in r['events'] ?? [])
                   Padding(

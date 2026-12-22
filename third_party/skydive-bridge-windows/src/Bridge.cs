@@ -16,6 +16,12 @@ namespace SkydiveBridge
         public bool verified { get; set; }
         public bool stop_sent { get; set; }
         public long elapsed_ms { get; set; }
+        // Keep only fixed event codes and counters. Never log composer content.
+        readonly Stopwatch deliveryClock=Stopwatch.StartNew();
+        internal readonly System.Collections.Generic.List<string> Delivery=new System.Collections.Generic.List<string>();
+        internal void Trace(string phase){
+            Delivery.Add(deliveryClock.ElapsedMilliseconds+" "+phase);
+        }
     }
 
     internal sealed class Job
@@ -76,6 +82,7 @@ namespace SkydiveBridge
                     finally { gate.ReleaseMutex(); }
                 }
             }
+            catch (Desktop.InputFailure ex) { report.state=ex.Message; }
             catch (BridgeError ex) { report.state = ex.Message; }
             catch (Exception ex) { report.state = "ui_error_" + ex.HResult.ToString("X8"); }
             report.elapsed_ms = clock.ElapsedMilliseconds;
@@ -122,6 +129,7 @@ namespace SkydiveBridge
                     !job.Automatic && job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");
                 composer.Submit(prompt, cancel, report, job.Automatic || job.App=="msedge");
+                report.Trace("sent");
                 if(job.Progress!=null)job.Progress("sent");
                 var timer = Stopwatch.StartNew();
                 int idle = 0;
@@ -137,7 +145,10 @@ namespace SkydiveBridge
                     var view = composer.Read();
                     if (view.Voice) throw new BridgeError("voice_active");
                     if (view.Stop != null) {
-                        if(!report.working_observed && job.Progress!=null)job.Progress("working");
+                        if(!report.working_observed){
+                            report.Trace("working");
+                            if(job.Progress!=null)job.Progress("working");
+                        }
                         report.working_observed = true; idle = 0; continue;
                     }
                     if (!report.working_observed) continue;
