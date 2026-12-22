@@ -51,7 +51,7 @@ function taskSpec(o) {
 }
 export async function start(worker, key=randomBytes(32).toString('hex'), {resident=false,record,resolveTool,queryTool,desktop=false,libraryFile,now}={}) {
   const tasks=new Map(), queue=[];
-  let active,stopped=false,paused=false,workerPid,round=0,requests=0,failure;
+  let active,stopped=false,paused=false,workerPid,workerRuntime,round=0,requests=0,failure;
   const controlKey=resident&&desktop?randomBytes(32).toString('hex'):null;
   let historyIssue;
   let draining=false,storageError=false,closed=false;
@@ -125,6 +125,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     }
   }
   const sendJob=(job,line)=>{
+    if(workerRuntime)job.result.workerRuntime=workerRuntime;
     job.round=++round;
     log('dispatch',job.result.id,round,workerPid);
     worker.stdin.write((job.noVideo?'NO_VIDEO ':job.taskVideo?'TASK_VIDEO ':'')+(job.manualEnter?'MANUAL ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
@@ -215,7 +216,9 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     }
     if(resident && ['PAUSE','RESUME','QUIT'].includes(event)){control(event.toLowerCase());return;}
     if(event==='UAC_REQUEST'){requests++; return;}
-    if(event==='READY' && !workerPid){workerPid=Number(n);dispatch();return;}
+    if(event==='READY' && !workerPid && /^READY [1-9]\d{0,9}(?: (?:framework|net10))?$/.test(msg)){
+      workerPid=Number(n);workerRuntime=pid;dispatch();return;
+    }
     if(event==='TOOL' && active && Number(n)===active.round && ['ok','failed','changed'].includes(pid)){
       active.result.toolState=pid;
       if(/^(?:http_[1-5]\d\d|timeout|network|field_missing|invalid_config)$/.test(reason))active.result.toolError=reason;
@@ -310,7 +313,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       if(matched)r.source='window_text';
       notify(r);active=null;
       if(draining)return abort('tray_exit');
-      if(!matched&&!review){paused=true;if(!storageError)failure=r.bridgeState;cancelQueue();return;}
+      if(!matched&&!review){paused=true;if(!storageError)failure=r.inputProbe&&r.input?'notepad_enter_failed':r.bridgeState;cancelQueue();return;}
       return dispatch();
     }
     const ok=event==='PASS' && reason==='verified' && r.clicked && (!r.tool||r.toolState==='ok') && [attempted,submitted,working,verified].every(v=>v==='True') && stop==='False' && /^\d+$/.test(elapsed);
@@ -334,7 +337,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   function health(){
     const issue=presence();
     const state=stopped?'stopped':draining?'draining':!workerPid?'starting':paused||issue?'paused':'ready';
-    return {state,workerPid,requests,round,queued:queue.length,active:active?.result.id,failure:failure??issue,
+    return {state,workerPid,workerRuntime,requests,round,queued:queue.length,active:active?.result.id,failure:failure??issue,
       ...(controlKey?{skydive:detected==='running',skydiveStatus:detected,
         accepting:state==='ready'&&queue.length<24,
         canResume:state==='paused'&&!issue&&!active?.interrupted}:{}),

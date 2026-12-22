@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.3.11-beta.1</Version>
+    <Product>DiveCue</Product>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AppHostDotNetSearch>AppRelative</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>.</AppHostRelativeDotNet>
+    <NuGetAudit>false</NuGetAudit>
+    <ApplicationIcon>$(NativeOut)\app_icon.ico</ApplicationIcon>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="UIA">
+      <HintPath>$(NativeOut)\UIA.dll</HintPath>
+      <EmbedInteropTypes>true</EmbedInteropTypes>
+    </Reference>
+    <Compile Include="..\DiveCueHost.cs;..\RuntimeCheck.cs" />
+    <Compile Include="$(BridgeDir)\src\Bridge.cs;$(BridgeDir)\src\Composer.cs;$(BridgeDir)\src\Desktop.cs" />
+  </ItemGroup>
+</Project>

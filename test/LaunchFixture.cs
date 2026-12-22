@@ -24,6 +24,9 @@ internal static class LaunchFixture {
             Check(!StandardLaunch.Route(new[]{"--start","other"},out start),"extra args");
             Check(!StandardLaunch.Route(new[]{"--other"},out start),"unknown argument");
             if(!StandardLaunch.NeedsReduction()){
+                Check(StandardLaunch.Route(new[]{"--start-net10"},out start)&&start,"net10 service");
+                Check(StandardLaunch.Route(new[]{"--standard-net10"},out start)&&start,"net10 reduced service");
+                Check(!StandardLaunch.Route(new[]{"--start-net10","alternate.exe"},out start),"net10 fixed path");
                 Check(StandardLaunch.Route(new string[0],out start)&&!start,"normal console");
                 Check(StandardLaunch.Route(new[]{"--start"},out start)&&start,"normal service");
             }else{

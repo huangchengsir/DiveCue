@@ -115,6 +115,7 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     if(result.input)row.input=result.input;
     if(result.delivery)row.delivery=result.delivery;
     if(result.processInfo)row.processInfo=result.processInfo;
+    if(['framework','net10'].includes(result.workerRuntime))row.workerRuntime=result.workerRuntime;
     if(result.workerPid)row.workerPid=result.workerPid;
     row.elapsedMs=result.elapsedMs;
     row.reason=result.reason??result.bridgeState;

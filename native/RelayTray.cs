@@ -171,7 +171,7 @@ internal sealed class RelayTray : IDisposable {
         Status("等待手动回车");
         icon.ShowBalloonTip(6000,"DiveCue · 等待手动回车","请核对 Skydive 指令，60 秒内按一次 Enter。请勿重复发送。",ToolTipIcon.Info);
     }
-    internal void Complete(int round,bool ok,string detail,string clip){
+    internal void Complete(int round,bool ok,string detail,string clip,bool notepad=false){
         ReportSkydive();
         if(!ok)paused=true;
         Status(!ok?"已暂停 · "+detail:paused?"已暂停":"已完成第 "+round+" 条，等待任务");
@@ -179,6 +179,7 @@ internal sealed class RelayTray : IDisposable {
             Status(ok?(paused?"已暂停 · 录像保存失败":detail=="finished_unverified"?"待核对 · 录像保存失败":"任务已核验 · 录像保存失败"):"已暂停 · 未核验且录像失败");
             icon.ShowBalloonTip(5000,"录像未保存",ok?"任务已完成。请检查磁盘空间和视频编码器。":"任务未核验，录像未保存。请先检查 Skydive。",ToolTipIcon.Warning);
           }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对目标应用。",ToolTipIcon.Info);
+          else if(notepad && !ok)icon.ShowBalloonTip(4500,"记事本对照未通过","请核对记事本焦点和执行记录。未派发 Skydive 任务。",ToolTipIcon.Warning);
           else if(ok && detail=="notepad_verified")icon.ShowBalloonTip(3500,"记事本对照通过","已确认记事本收到一次回车。请在执行记录查看进程权限。",ToolTipIcon.Info);
           else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
         else if(!ok)icon.ShowBalloonTip(5500,"DiveCue · 已暂停",FailureHint(detail)+"（"+detail+"）请核对执行记录。",ToolTipIcon.Warning);

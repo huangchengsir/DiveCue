@@ -47,6 +47,7 @@ const labels = {
   'step': '查询步骤',
 };
 const failures = {
+  'notepad_enter_failed': '记事本未确认换行，请核对执行记录中的按键计数和进程权限',
   'notepad_window': '请只保留一个普通权限的空白记事本窗口',
   'notepad_elevated': '请使用普通权限运行记事本',
   'notepad_not_empty': '记事本已有内容，未按回车',
@@ -140,6 +141,7 @@ String deliveryReport(RowData row) {
       'manualEnter',
       'inputProbe',
       'workerPid',
+      'workerRuntime',
     ])
       if (row.containsKey(key)) key: row[key],
     if (row['processInfo'] is Map) 'processInfo': processInfo(row),
@@ -172,6 +174,12 @@ String deliveryLine(Map event) {
   final code = event['win32'];
   return '${event["ms"]} ms   $stage${count == null ? "" : " · $count/2"}${count == null || count == 2 ? "" : " · Win32 $code"}';
 }
+
+String runtimeName(dynamic runtime) => switch (runtime) {
+  'net10' => '.NET 10',
+  'framework' => '.NET Framework',
+  _ => '版本未知',
+};
 
 String? inputDiagnostic(RowData row) {
   final input = row['input'];
@@ -395,7 +403,9 @@ class _HomeState extends State<Home> {
     }
     if (phase == 'unreachable') return '无法读取本机会话，请检查服务和当前登录用户。';
     if (phase == 'draining') return '停止接收新任务，正在等待当前操作完成。';
-    if (phase == 'starting') return '请在 Windows 权限提示中确认 DiveCueHost.exe。';
+    if (phase == 'starting') {
+      return '请核对 Windows 授权窗口。默认进程为 DiveCueHost.exe，测试进程为 DiveCueWorker.exe。';
+    }
     if (phase == 'loading') return '正在获取本机状态。';
     if (h['history'] == 'error') {
       return '${issues[h['historyIssue']] ?? '执行记录写入失败'}。请检查目录和磁盘，再点恢复派发。';
@@ -1132,13 +1142,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt(
-                      h['inputProbe'] == true
-                          ? 'v0.3.10 · 输入诊断版'
-                          : 'Windows   /   v0.3.10',
-                      11,
-                      muted,
-                    ),
+                    txt('v0.3.11-beta.1', 11, muted),
                   ],
                 ),
               ),
@@ -1667,6 +1671,11 @@ class _HomeState extends State<Home> {
                   muted,
                 ),
                 gap(18),
+                if (r['workerRuntime'] != null)
+                  Text(
+                    '派发进程 · ${runtimeName(r['workerRuntime'])}',
+                    style: type(13, color: indigo),
+                  ),
                 if (r['manualEnter'] == true) const Text('手动回车模式 · 未自动发送'),
                 if (r['inputProbe'] == true) ...[
                   Text(
@@ -1674,6 +1683,7 @@ class _HomeState extends State<Home> {
                         ? '已在空白记事本确认一次换行。'
                         : '未确认记事本换行。未向 Skydive 发送任务。',
                   ),
+                  if (inputDiagnostic(r) case final String advice) Text(advice),
                   gap(15),
                 ] else if (r['reason'] == 'draft_cleaned' ||
                     r['reason'] == 'draft_recovered') ...[
@@ -1728,7 +1738,9 @@ class _HomeState extends State<Home> {
                       'draft_recovered',
                     ].contains(r['reason']))
                   Text(
-                    failures.containsKey(r['reason'])
+                    r['inputProbe'] == true && r['reason'] == 'enter_failed'
+                        ? '记事本对照未通过（enter_failed）'
+                        : failures.containsKey(r['reason'])
                         ? '${failures[r['reason']]}（${r['reason']}）'
                         : r['reason'],
                     style: type(14, color: warm),
@@ -1826,6 +1838,43 @@ class _HomeState extends State<Home> {
         subtitle: Text(desc, style: type(13, color: muted)),
         trailing: trailing,
       );
+  String? runtimeResult;
+  bool checkingRuntime = false;
+  Future<void> checkRuntime() async {
+    if (changing || checkingRuntime) return;
+    setState(() => checkingRuntime = true);
+    String message;
+    try {
+      final result = await widget.client.invoke('check-net10');
+      message = result['ok'] == true
+          ? '通信 3/3 通过 · 未测试按键'
+          : '自检失败（${result['code']}）· 请重新完整解压';
+    } catch (_) {
+      message = '未收到自检结果，请检查便携包';
+    }
+    if (mounted) {
+      setState(() {
+        checkingRuntime = false;
+        runtimeResult = message;
+      });
+    }
+  }
+
+  Future<void> startNet10() async {
+    if (!await confirm(
+          '本次用 .NET 10 启动？',
+          '本次会话的记事本对照和所有派发都会使用测试进程 DiveCueWorker.exe。仍使用 Windows SendInput。请在 UAC 中核对文件名，先用空白记事本对照。退出中转后恢复默认启动方式。',
+          '启动测试进程',
+        ) ||
+        !mounted ||
+        phase != 'offline' ||
+        changing ||
+        checkingRuntime) {
+      return;
+    }
+    await apply(widget.client.launchNet10);
+  }
+
   Future<void> checkNotepad() async {
     if (!await confirm(
           '运行记事本对照？',
@@ -1864,9 +1913,36 @@ class _HomeState extends State<Home> {
             Icons.monitor_heart_outlined,
             '派发进程',
             online
-                ? 'PID ${h['workerPid']}   ·   已派发 ${h['round']} 次   ·   UAC 请求 ${h['requests']} 次'
+                ? '${runtimeName(h['workerRuntime'])} · PID ${h['workerPid']}   ·   已派发 ${h['round']} 次   ·   UAC 请求 ${h['requests']} 次'
                 : status,
           ),
+          if (h['net10Available'] == true) ...[
+            item(
+              Icons.science_outlined,
+              '.NET 10 兼容性测试',
+              checkingRuntime
+                  ? '正在核对工作进程和通信…'
+                  : runtimeResult ?? '无需启动中转。只检查进程通信和 UI 自动化组件，不发送按键。',
+              OutlinedButton(
+                onPressed: changing || active || checkingRuntime
+                    ? null
+                    : checkRuntime,
+                child: const Text('运行自检'),
+              ),
+            ),
+            if (phase == 'offline')
+              item(
+                Icons.play_circle_outline,
+                '测试派发',
+                '仅本次使用 .NET 10，默认启动方式不变。',
+                FilledButton(
+                  onPressed: changing || checkingRuntime ? null : startNet10,
+                  child: const Text('用 .NET 10 启动'),
+                ),
+              )
+            else if (online && h['workerRuntime'] != 'net10')
+              item(Icons.info_outline, '切换工作进程', '退出中转后可在此用 .NET 10 启动。'),
+          ],
           if (h['inputProbe'] == true)
             item(
               Icons.keyboard_return_rounded,

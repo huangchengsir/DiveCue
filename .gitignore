@@ -40,3 +40,6 @@ Thumbs.db
 /history/
 /tools/
 /local/
+
+/native/net10/bin/
+/native/net10/obj/

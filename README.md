@@ -19,6 +19,8 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
+> [下载 v0.3.11-beta.1 测试包](https://github.com/huangchengsir/DiveCue/releases/download/v0.3.11-beta.1/DiveCue-win-x64.zip) · 可选 .NET 10 工作进程。自动回车兼容性仍在验证，顶部链接指向稳定版。
+
 ![DiveCue 演示，从调试订单接口、串联物流查询到查看 Skydive 回执](docs/media/workflow.gif)
 
 <p align="center">
@@ -188,6 +190,13 @@ DiveCue 会尝试从预览恢复编辑框，连续两次比对完整指令，再
 
 若提示 `enter_failed`，在「执行记录」打开对应条目，点击「复制发送诊断」。诊断包含状态、耗时、发送阶段、按键计数、错误码和进程权限信息，不含任务正文。Windows 返回 0/2 表示这次没有插入按键事件，1/2 表示可能已经触发，切勿直接重发。Win32 0 表示系统没有提供额外的错误码。仅当首轮没有送入任何按键、错误允许重试且仍能核对同一编辑框、指令与焦点时，才会尝试一次扫描码回车。
 
+### .NET 10 工作进程测试
+
+1. 将测试包完整解压到新目录。打开 DiveCue → 连接与设置 → 运行自检。此项无需 UAC，检查包内 x64 运行时、UI Automation 初始化和三次通信，不发按键。
+2. 确认没有等待任务，检查已启用的定时计划。若中转正在运行，先退出中转。点击「用 .NET 10 启动」，核对 UAC 中的 `net10\DiveCueWorker.exe`。启动后「派发进程」应显示 .NET 10 和 PID。
+3. 先做下方记事本对照。确认换行后，再派发一条无副作用的计算器任务。执行记录与复制诊断会标注 `workerRuntime`。检查 `sender` 与工作进程 PID 是否一致。
+4. 该选择仅在本次中转会话生效，包括任务库、定时和外部触发的任务。退出中转后从概览启动仍使用 .NET Framework。两条路径共用 SendInput 与防重复提交检查。没有虚拟键盘驱动，通信通过不能证明自动发送成功。
+
 **本机回车诊断**  保持中转就绪，打开 Skydive 输入框和一个普通权限的空白 Windows 经典记事本。在「连接与设置 → 运行诊断 → 记事本对照」确认后，15 秒内切到空白编辑区，松开键鼠。工作进程只尝试一次回车并核对换行，不录屏、不保存文件、不向 Skydive 发送消息。多个窗口、已有内容或不支持的编辑器会停止检查。请在执行记录查看或复制诊断。
 
 - `workerPid` 来自启动时核对过的工作进程，`processInfo.sender` 在调用 SendInput 时采集。检查 `workerPidMatch` 和 `tokenElevation`，并比较工作进程、记事本与可见 Skydive 的 `integrityRid` 和 `tokenUIAccess`。缺失或 null 表示未取得对应信息。单独的 Win32 0 无法确定拦截原因。
@@ -255,6 +264,8 @@ Pop-Location
 隔离验证使用 `scripts/test-video.ps1` 启动临时回环接口和离屏窗口，模拟点 Query API、填写、核验，编码视频。该测试不启动 Skydive，也不能替代真实客户端的点击验收。
 
 ### 打包
+
+构建本次预发布版需要 Windows x64 .NET 10 SDK。用 `.\build.ps1 -WithNet10` 编译，再用 `.\package-release.ps1 -WithNet10` 打包。脚本仅随包复制运行时和许可文件，用户无需另装 SDK。以下默认命令保留原有单运行时便携包。
 
 ```powershell
 .\package-release.ps1

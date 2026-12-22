@@ -74,7 +74,7 @@ internal static class StandardLaunch {
 
     // No path or command is accepted from the caller. Recheck the child at
     // entry as well, so a forced compatibility setting cannot cause a loop.
-    internal static void Restart(bool start){
+    internal static void Restart(bool start,bool net10=false){
         IntPtr level,token;
         if(!SaferCreateLevel(1,0x20000,1,out level,IntPtr.Zero))throw new Win32Exception(); // SAFER_LEVELID_NORMALUSER
         try{
@@ -88,7 +88,7 @@ internal static class StandardLaunch {
                     throw new InvalidOperationException("无法确认当前用户的普通权限。");
             }
             string app=System.Reflection.Assembly.GetExecutingAssembly().Location;
-            var command=new StringBuilder("\""+app+"\" "+(start?StartRetry:ConsoleRetry));
+            var command=new StringBuilder("\""+app+"\" "+(net10?"--standard-net10":start?StartRetry:ConsoleRetry));
             var startup=new StartupInfo{cb=Marshal.SizeOf(typeof(StartupInfo))};
             ProcessInfo child;
             if(!CreateProcessAsUserW(token,app,command,IntPtr.Zero,IntPtr.Zero,false,0,IntPtr.Zero,
@@ -98,13 +98,14 @@ internal static class StandardLaunch {
         }finally{CloseHandle(token);}
     }
     internal static bool Route(string[] args,out bool start){
-        start=args.Length==1&&(args[0]=="--start"||args[0]==StartRetry);
-        bool retry=args.Length==1&&(args[0]==ConsoleRetry||args[0]==StartRetry);
+        bool net10=args.Length==1 && (args[0]=="--start-net10" || args[0]=="--standard-net10");
+        start=net10 || args.Length==1&&(args[0]=="--start"||args[0]==StartRetry);
+        bool retry=args.Length==1&&(args[0]=="--standard-net10"||args[0]==ConsoleRetry||args[0]==StartRetry);
         if(args.Length!=0&&!start&&!retry)return false;
         try{
             if(!NeedsReduction())return true;
             if(retry)throw new InvalidOperationException("重新启动后仍具有管理员权限。");
-            Restart(start);
+            Restart(start,net10);
             return false;
         }catch(Exception error){
             var native=error as Win32Exception;

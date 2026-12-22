@@ -6,6 +6,11 @@ import 'package:relay_console/client.dart';
 class Mock extends RelayClient {
   final commands = <String>[];
   RowData? desktopJob;
+  @override
+  Future<void> launchNet10() async {
+    commands.add('start-net10');
+  }
+
   final RowData data = {
     'state': 'paused',
     'history': 'error',
@@ -36,6 +41,10 @@ class Mock extends RelayClient {
   };
   @override
   Future<RowData> invoke(String cmd, [RowData? input]) async {
+    if (cmd == 'check-net10') {
+      commands.add(cmd);
+      return {'ok': true, 'code': 0};
+    }
     if (cmd == 'control') {
       commands.add(input!['action']);
       data.addAll({'state': 'ready', 'history': 'ready', 'failure': null});
@@ -48,6 +57,33 @@ class Mock extends RelayClient {
 }
 
 void main() {
+  testWidgets('net10 check never dispatches and launch requires confirmation', (
+    t,
+  ) async {
+    final mock = Mock();
+    mock.data.addAll({
+      'state': 'offline',
+      'net10Available': true,
+      'queue': [],
+      'queued': 0,
+    });
+    await t.pumpWidget(ConsoleApp(client: mock));
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(Icons.tune_rounded).first);
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('运行自检'));
+    await t.tap(find.text('运行自检'));
+    await t.pumpAndSettle();
+    expect(find.text('通信 3/3 通过 · 未测试按键'), findsOneWidget);
+    await t.ensureVisible(find.text('用 .NET 10 启动'));
+    await t.tap(find.text('用 .NET 10 启动'));
+    await t.pumpAndSettle();
+    expect(mock.commands, ['check-net10']);
+    await t.tap(find.text('启动测试进程'));
+    await t.pumpAndSettle();
+    expect(mock.commands, ['check-net10', 'start-net10']);
+    await t.pumpWidget(const SizedBox());
+  });
   testWidgets(
     'notepad comparison requires confirmation and sends a fixed diagnostic',
     (t) async {

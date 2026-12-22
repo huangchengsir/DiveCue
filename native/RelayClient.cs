@@ -107,10 +107,14 @@ internal static class RelayClient {
                 Process.Start(new ProcessStartInfo(Path.Combine(dir,"RelayConsole.exe")){UseShellExecute=false,WorkingDirectory=dir});
                 return;
             }
+            bool net10=args[0]=="--start-net10" || args[0]=="--standard-net10";
             Mutex current;
             if(Mutex.TryOpenExisting(@"Local\SkydiveRelay.Tray",out current)){
                 current.Dispose();
-                Connect();Http("/health");
+                Connect();
+                var currentStatus=Json.Deserialize<Dictionary<string,object>>(Http("/health"));
+                if(net10 && (!currentStatus.ContainsKey("workerRuntime") || !Object.Equals(currentStatus["workerRuntime"],"net10")))
+                    throw new Exception("已有中转正在运行，请退出中转后再测试 .NET 10。");
                 return;
             }
             var portable=File.Exists(Path.Combine(dir,"tray.mjs"));
@@ -118,13 +122,14 @@ internal static class RelayClient {
             var source=portable?dir:File.ReadAllText(Path.Combine(dir,"source-path.txt")).Trim();
             if(!Path.IsPathRooted(node)||!File.Exists(node)||!File.Exists(Path.Combine(source,"tray.mjs")))
                 throw new Exception("请检查 Node.js 和中转源码路径，或重新构建。");
-            using(var child=Process.Start(new ProcessStartInfo(node,"tray.mjs"){
+            using(var child=Process.Start(new ProcessStartInfo(node,net10?"tray.mjs --net10":"tray.mjs"){
                 WorkingDirectory=source,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden
             })){
                 for(int i=0;i<160;i++){
                     if(child.WaitForExit(900)){
                         if(child.ExitCode==20)throw new Exception("执行记录正在被另一个中转实例使用。请检查托盘或其他登录会话。");
                         if(child.ExitCode==21)throw new Exception("无法打开执行记录。请检查本机存档目录、权限和磁盘空间。");
+                        if(net10)throw new Exception(".NET 10 工作进程未启动。请核对自检结果、完整解压目录和 UAC。");
                         throw new Exception("服务已退出。请检查 Skydive 是否可用，并确认 UAC。");
                     }
                     try{
@@ -146,6 +151,7 @@ internal static class RelayClient {
         var dir=AppDomain.CurrentDomain.BaseDirectory;
         data["recording"]=!File.Exists(Path.Combine(Root,"recording.off"));
         data["desktopRecording"]=File.Exists(Path.Combine(Root,"desktop-recording.on"));
+        data["net10Available"]=File.Exists(Path.Combine(dir,@"net10\DiveCueWorker.exe"));
         data["encoder"]=File.Exists(Path.Combine(dir,"PanelEncoder.exe"));
         data["remote"]=SystemInformation.TerminalServerSession;
         data["autostart"]=Object.Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"SkydiveRelay",""),StartupCommand());
@@ -204,6 +210,16 @@ internal static class RelayClient {
                 var detection=ProbeSkydive();
                 Console.WriteLine(Json.Serialize(new {skydiveStatus=detection,skydive=detection=="running"}));
                 return 0;
+            }
+            if(args.Length==1 && args[0]=="check-net10"){
+                var dir=AppDomain.CurrentDomain.BaseDirectory;
+                using(var check=Process.Start(new ProcessStartInfo(Path.Combine(dir,"DiveCueHost.exe"),"--check-net10"){
+                    WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true
+                })){
+                    if(!check.WaitForExit(18000)){check.Kill();throw new TimeoutException();}
+                    Console.WriteLine(Json.Serialize(new {ok=check.ExitCode==0,code=check.ExitCode}));
+                    return 0;
+                }
             }
             if(args.Length==1 && args[0]=="dashboard"){
                 var data=new Dictionary<string,object>();

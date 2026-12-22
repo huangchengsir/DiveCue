@@ -80,7 +80,10 @@ class RelayClient {
     );
     final out = p.stdout.transform(utf8.decoder).join();
     final errors = p.stderr.transform(utf8.decoder).join();
-    final timeout = Timer(Duration(seconds: studio ? 25 : 10), p.kill);
+    final timeout = Timer(
+      Duration(seconds: studio || cmd == 'check-net10' ? 25 : 10),
+      p.kill,
+    );
     try {
       if (input != null) p.stdin.add(utf8.encode(jsonEncode(input)));
       await p.stdin.close();
@@ -97,10 +100,12 @@ class RelayClient {
     }
   }
 
-  Future<void> launch(bool tools) async {
+  Future<void> launchNet10() => _launch(false, true);
+  Future<void> launch(bool tools) => _launch(tools, false);
+  Future<void> _launch(bool tools, bool net10) async {
     final p = await Process.start(
       '$dir\\${tools ? 'RelayTools.exe' : 'SkydiveRelay.exe'}',
-      tools ? [] : ['--start'],
+      tools ? [] : [net10 ? '--start-net10' : '--start'],
       workingDirectory: dir,
       mode: ProcessStartMode.detached,
     );

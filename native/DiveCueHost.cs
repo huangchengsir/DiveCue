@@ -6,7 +6,9 @@ using System.Reflection;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
 using System.Threading;
+#if !NET10_0_OR_GREATER
 using System.Windows.Forms;
+#endif
 
 namespace SkydiveBridge {
 internal static class DiveCueHost {
@@ -42,14 +44,25 @@ internal static class DiveCueHost {
     }
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle h,out uint process);
+#if NET10_0_OR_GREATER
+    static readonly string TrayPath=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,@"..\DiveCueHost.exe"));
+    [MTAThread]
+    static int Main(string[] args) {
+        if(args.Length==3 && args[0]=="--check")return RuntimeCheck.Respond(args,TrayPath);
+        return RunWorker(args);
+    }
+#else
+    static readonly string TrayPath=Assembly.GetExecutingAssembly().Location;
+    static readonly string WorkerPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"net10\DiveCueWorker.exe");
     [STAThread]
     static int Main(string[] args) {
+        if(args.Length==1 && args[0]=="--check-net10")return RuntimeCheck.Run(WorkerPath);
         if(!Admin()){
-            if(args.Length!=1 || args[0]!="--tray")return 2;
+            if(args.Length!=1 || (args[0]!="--tray" && args[0]!="--tray-net10"))return 2;
             bool created;
             using(var guard=new Mutex(true,@"Local\SkydiveRelay.Tray",out created)){
                 if(!created){Emit("ERROR AlreadyRunning");return 10;}
-                return Target();
+                return Target(args[0]=="--tray-net10");
             }
         }
         int result=1;
@@ -58,6 +71,7 @@ internal static class DiveCueHost {
         thread.Start();thread.Join();
         return result;
     }
+#endif
     static bool DesktopLine(string line){
         return Regex.IsMatch(line,@"\A(?:MANUAL )?(?:edge|desktop) ");
     }
@@ -104,10 +118,15 @@ internal static class DiveCueHost {
             using(var target=Process.GetProcessById(pid)){
                 if(target.ProcessName!="DiveCueHost" || target.SessionId!=Process.GetCurrentProcess().SessionId ||
                    target.StartTime>=Process.GetCurrentProcess().StartTime ||
-                   !String.Equals(target.MainModule.FileName,Assembly.GetExecutingAssembly().Location,StringComparison.OrdinalIgnoreCase))return 3;
+                   !String.Equals(target.MainModule.FileName,TrayPath,StringComparison.OrdinalIgnoreCase))return 3;
                 target.Exited+=(s,e)=>{cancel.Set();Environment.Exit(8);};
                 target.EnableRaisingEvents=true;
+#if NET10_0_OR_GREATER
+                if(Environment.Version.Major!=10 || !Environment.Is64BitProcess)return 3;
+                output.WriteLine("HELLO "+Pid+" net10");
+#else
                 output.WriteLine("HELLO "+Pid);
+#endif
                 for(int i=1;;i++) {
                     watchdog.Change(Timeout.Infinite,Timeout.Infinite);
                     var line=input.ReadLine();
@@ -130,13 +149,14 @@ internal static class DiveCueHost {
             }
         }
     }
+#if !NET10_0_OR_GREATER
     static void Emit(string line){
         try{Console.WriteLine(line);Console.Out.Flush();}
         catch(IOException){Application.Exit();}
     }
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle h,out uint process);
-    static int Target() {
+    static int Target(bool net10) {
         string run=Guid.NewGuid().ToString("N");
         int rc=1;
         Application.EnableVisualStyles();
@@ -150,9 +170,10 @@ internal static class DiveCueHost {
                 try {
                     Thread.Sleep(900);
                     var wait=server.BeginWaitForConnection(null,null);
+                    if(net10 && RuntimeCheck.Run(WorkerPath)!=0)throw new BridgeError("net10_failed");
                     Emit("UAC_REQUEST");
                     using(var proc=Process.Start(new ProcessStartInfo{
-                        FileName=Assembly.GetExecutingAssembly().Location,Arguments="--session "+run+" "+Pid,
+                        FileName=net10?WorkerPath:TrayPath,Arguments="--session "+run+" "+Pid,
                         UseShellExecute=true, Verb="runas", WindowStyle=ProcessWindowStyle.Hidden})){
                         if(!wait.AsyncWaitHandle.WaitOne(8000))throw new TimeoutException();
                         server.EndWaitForConnection(wait);
@@ -160,9 +181,9 @@ internal static class DiveCueHost {
                         if(!GetNamedPipeClientProcessId(server.SafePipeHandle,out child) || child!=proc.Id)throw new IOException();
                         using(var reader=new StreamReader(server,System.Text.Encoding.UTF8,true,1024,true))
                         using(var writer=new StreamWriter(server,new System.Text.UTF8Encoding(false),1024,true){AutoFlush=true}){
-                            if(reader.ReadLine()!="HELLO "+proc.Id)throw new IOException();
+                            if(reader.ReadLine()!="HELLO "+proc.Id+(net10?" net10":""))throw new IOException();
                             form.Invoke(new Action(tray.Ready));
-                            Emit("READY "+proc.Id);
+                            Emit("READY "+proc.Id+(net10?" net10":" framework"));
                             for(int i=1;;i++){
                                 string line=Console.ReadLine();
                                 while(line=="HISTORY_FAILED"){
@@ -218,7 +239,7 @@ internal static class DiveCueHost {
                                     bool review=edge.Expected=="" && fields[3]=="finished_unverified" &&
                                         result.EndsWith(" True True True False False",StringComparison.Ordinal);
                                     bool matched=fields[0]=="PASS" && fields[3]==(edge.Notepad?"notepad_verified":edge.Probe?"draft_cleaned":edge.Recover?"draft_recovered":"verified");
-                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],desktopClip)));
+                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],desktopClip,edge.Notepad)));
                                     Emit(result);
                                     continue;
                                 }
@@ -240,5 +261,6 @@ internal static class DiveCueHost {
             return rc;
         }
     }
+#endif
 }
 }

@@ -13,7 +13,7 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-async function setup(t,{initial='running',...options}={}){
+async function setup(t,{initial='running',ready='READY 222',...options}={}){
  const dir=mkdtempSync(join(tmpdir(),'relay-desktop-'));
  const history=openHistory(dir);
  let fail=false;
@@ -26,7 +26,7 @@ async function setup(t,{initial='running',...options}={}){
  t.after(()=>{s.close();rmSync(dir,{recursive:true,force:true,maxRetries:4});});
  const control=lines.shift().split(' ')[3];
  const emit=l=>w.stdout.write(l+'\n');
- emit('UAC_REQUEST');if(initial)emit('SKYDIVE '+initial);emit('READY 222');
+ emit('UAC_REQUEST');if(initial)emit('SKYDIVE '+initial);emit(ready);
  async function req(path,body,status=200,admin=true){
   const res=await fetch(s.url+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+s.key,'content-type':'application/json',...(admin?{'x-relay-control':control}:{})},body:body?JSON.stringify(body):undefined});
   assert.equal(res.status,status);return res.json();
@@ -34,6 +34,22 @@ async function setup(t,{initial='running',...options}={}){
  return {s,req,emit,lines,dir,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
   pass:(n,code=123456)=>{emit('MATCH '+n+' '+code);emit('PASS '+n+' 222 verified 100 True True True True False');}};
 }
+test('net10 is bound to the ready worker and copied to a failed Notepad receipt',async t=>{
+ const {req,emit,lines}=await setup(t,{ready:'READY 222 net10'});
+ emit('READY 333 framework');
+ const job={id:'runtime-note',action:'desktop',app:'auto',probe:'notepad'};
+ await req('/desktop',{...job,workerRuntime:'net10'},400);
+ await req('/desktop',job,202);
+ emit('FAIL 1 222 enter_failed_0_0_vk 105 False False False False False');
+ const d=await req('/dashboard');
+ assert.equal(d.workerRuntime,'net10');
+ assert.equal(d.rows[0].workerRuntime,'net10');
+ assert.equal(d.failure,'notepad_enter_failed');
+ assert.equal(d.rows[0].input.inserted,0);
+ assert.equal(d.rows[0].submitted,false);
+ assert.equal(d.state,'paused');
+ assert.deepEqual(lines,['desktop notepad -']);
+});
 test('notepad control uses the same worker, verifies newline and never submits or records',async t=>{
  const {req,emit,lines}=await setup(t);
  const job={id:'note',action:'desktop',app:'auto',probe:'notepad'};

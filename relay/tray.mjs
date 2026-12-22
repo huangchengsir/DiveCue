@@ -18,7 +18,7 @@ function resolveTool(name){
   const bytes=readFileSync(join(root,'tools','tool-'+name+'.bin'));
   return createHash('sha256').update(bytes).digest('hex');
 }
-const worker=spawn(path,['--tray'],{stdio:['pipe','pipe','inherit'],windowsHide:true});
+const worker=spawn(path,[process.argv[2]==='--net10'?'--tray-net10':'--tray'],{stdio:['pipe','pipe','inherit'],windowsHide:true});
 let service;
 try{
   service=await start(worker,undefined,{resident:true,desktop:true,libraryFile:join(root,'tasks.sqlite'),record,resolveTool,queryTool:querySavedTool});
