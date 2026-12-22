@@ -57,7 +57,7 @@ export function describeError(method,error){
 }
 
 export function createMcp(request=localRequest){
-  const server=new McpServer({name:'divecue',version:'0.3.7'});
+  const server=new McpServer({name:'divecue',version:'0.3.8'});
   const tool=(method,description,inputSchema)=>{
     server.registerTool('relay_'+method,{description,inputSchema,
       annotations:{readOnlyHint:!['submit','trigger'].includes(method),openWorldHint:['submit','trigger'].includes(method)}},async params=>{

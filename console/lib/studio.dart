@@ -466,12 +466,14 @@ class _StudioState extends State<Studio> {
         'steps': list,
         'revisions': revisions,
         if (!record) 'record': false,
+        if (record) 'recordMode': 'task',
       };
       if (utf8.encode(jsonEncode(task)).length > 4096) {
         throw Exception('编排内容过长，请缩短说明或条件。');
       }
       if (!mounted) return;
       final h = await widget.client.invoke('dashboard');
+      if (record && h['taskVideo'] != true) throw Exception('单独录屏需要重新启动新版中转。');
       final clientIssue = skydiveIssue(h);
       if (clientIssue != null) throw Exception('$clientIssue，请检查官方客户端。');
       if (h['state'] != 'ready') throw Exception('请先在控制台启动或恢复中转。');
@@ -482,7 +484,7 @@ class _StudioState extends State<Studio> {
           .join('  →  ');
       if (!await confirm(
         '派发给 Skydive？',
-        '$summary\n\n将选定的返回字段发送给 Skydive，并直接操作桌面。请先收起敏感窗口，派发期间留出键鼠。\n${record ? '沿用全局录像设置。' : '本次不录像。'}',
+        '$summary\n\n将选定的返回字段发送给 Skydive，并直接操作桌面。请先收起敏感窗口，派发期间留出键鼠。\n${record ? '本次录制所有屏幕和通知，不录音。' : '本次不录像。'}',
         '确认派发',
       )) {
         return;
@@ -1255,7 +1257,7 @@ class _StudioState extends State<Studio> {
                 gap(12),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: txt('跟随托盘录像设置', 14),
+                  title: txt('录制本次桌面操作', 14),
                   subtitle: Text(
                     record ? '录制所有屏幕和通知' : '本次任务不录像',
                     style: type(12, color: muted),

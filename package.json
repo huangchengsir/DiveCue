@@ -16,6 +16,6 @@
     "ws": "8.23.4",
     "zod": "4.6.7"
   },
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Run Skydive tasks on Windows via HTTP, WebSocket or MCP."
 }

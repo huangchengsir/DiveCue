@@ -69,8 +69,8 @@ internal sealed class PanelRecorder : IDisposable {
     int tick=-1,busy;
     volatile bool failed;
     public readonly string Name;
-    internal static bool ShouldRecordDesktop(bool optedIn,bool skip,bool probe,bool recovery){
-        return optedIn&&!skip&&!probe&&!recovery;
+    internal static bool ShouldRecordDesktop(bool optedIn,bool skip,bool probe,bool recovery,bool taskVideo=false){
+        return (optedIn||taskVideo)&&!skip&&!probe&&!recovery;
     }
     internal PanelRecorder(Panel box,string root,Func<Rectangle> desktop=null,Func<bool> stillEnabled=null) {
         if((box==null)==(desktop==null))throw new ArgumentException("Select one video source");

@@ -36,7 +36,7 @@ namespace SkydiveBridge
             {
                 if (Voice) return "voice_active";
                 if (Stop != null) return "busy";
-                if (SavedDraft || Send != null) return "draft_present";
+                if (SavedDraft || (Send != null && (Editor == null || Send.CurrentIsEnabled != 0))) return "draft_present";
                 if (Editor != null) return String.IsNullOrEmpty(Value().CurrentValue) ? "ready" : "draft_present";
                 return Rest != null ? "collapsed" : "controls_unavailable";
             }
@@ -68,8 +68,10 @@ namespace SkydiveBridge
                 string name = e.CurrentName ?? "";
                 if (id == "Rest" || name == "Control computer") v.Rest = e;
                 if (id == "Stop" || name == "Stop Skydive") v.Stop = e;
-                if (name == "Send" || name == "Send message" || name == "Send task" || name == "Send to Skydive"
-                    || name.StartsWith("Send, ") || name == "发送") v.Send = e;
+                if (IsSend(id,name)){
+                    if(v.Send!=null)throw new BridgeError("ambiguous_send");
+                    v.Send=e;
+                }
                 if (name.StartsWith("Mute") || name == "Stop listening" || name == "Disconnect voice"
                     || name == "Listening" || id == "Orb") v.Voice = true;
             }
@@ -97,10 +99,72 @@ namespace SkydiveBridge
         [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread, ref GuiThreadInfo info);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
+        internal static bool IsSend(string id,string name)
+        {
+            // Exact UIA IDs also work with localized or icon-only composers.
+            if(id=="Send" || id=="SendButton" || id=="SendTask" || id=="SendMessage")return true;
+            var label=(name??"").Trim().ToLowerInvariant();
+            foreach(var suffix in new[]{" (enter)","(enter)","（enter）","（回车）"," (return)",", enter","，回车"})
+                if(label.EndsWith(suffix,StringComparison.Ordinal))label=label.Substring(0,label.Length-suffix.Length).TrimEnd();
+            return label=="send" || label=="send message" || label=="send task" || label=="send to skydive"
+                || label.StartsWith("send, ",StringComparison.Ordinal) || label=="发送" || label=="发送消息" || label=="发送任务" || label=="发送给 skydive"
+                || label=="傳送" || label=="傳送訊息" || label=="傳送任務";
+        }
+
+        internal static bool EnterHint(string id,string help)
+        {
+            if(id!="TaskText")return false;
+            string hint=(help??"").Trim().ToLowerInvariant().Replace(" ","");
+            foreach(var prefix in new[]{"entertoshareyourscreenandsend","entertosend","pressentertosend",
+                "按enter键发送","按回车键发送","按enter发送","按回车发送","按enter键共享屏幕并发送",
+                "按enter共享屏幕并发送","按回车键共享屏幕并发送","按下enter鍵傳送"})
+                if(hint==prefix || hint.StartsWith(prefix+".",StringComparison.Ordinal)
+                    || hint.StartsWith(prefix+"。",StringComparison.Ordinal)
+                    || hint.StartsWith(prefix+",",StringComparison.Ordinal)
+                    || hint.StartsWith(prefix+"，",StringComparison.Ordinal))return true;
+            return false;
+        }
         static bool SupportsEnter(IUIAutomationElement editor)
         {
-            return editor.CurrentAutomationId == "TaskText"
-                && (editor.CurrentHelpText ?? "").StartsWith("Enter to share your screen and send.", StringComparison.Ordinal);
+            return EnterHint(editor.CurrentAutomationId,editor.CurrentHelpText);
+        }
+
+        // A disabled send control must never be bypassed by Enter. An actual
+        // Invoke/SendInput attempt consumes the single send for this job.
+        internal static string SelectSend(bool button,bool enabled,bool invokable,bool enter,bool focusable,long ms)
+        {
+            if(ms<400)return "wait";
+            if(button && !enabled)return "send_disabled";
+            if(button && invokable)return "invoke";
+            if(enter && ms>=700)return "enter";
+            if(button && !enter && focusable && ms>=700)return "space";
+            return button?"button_not_invokable":"send_not_available";
+        }
+
+        // Only focus a positively identified Send button. Never press Space in the editor.
+        void PressSendButton(View view,string message,WaitHandle cancel,Result report,bool edge)
+        {
+            var button=view.Send;
+            if(Desktop.GetForegroundWindow()!=window)throw new BridgeError("focus_denied");
+            button.SetFocus();
+            if(cancel.WaitOne(140))throw new BridgeError("cancelled_before_send");
+            var live=Read();
+            if(live.Send==null || ui.CompareElements(live.Send,button)==0 ||
+               live.Send.CurrentIsEnabled==0 || live.Send.CurrentHasKeyboardFocus==0 ||
+               ui.CompareElements(live.Send,ui.GetFocusedElement())==0)
+                throw new BridgeError("button_unavailable");
+            if(!Exact(live,message,edge) || ui.CompareElements(live.Editor,view.Editor)==0)
+                throw new BridgeError("draft_changed");
+            var info=new GuiThreadInfo{Size=Marshal.SizeOf(typeof(GuiThreadInfo))};
+            if(!GetGUIThreadInfo(0,ref info) || info.Active!=window || info.MenuOwner!=IntPtr.Zero)
+                throw new BridgeError("focus_denied");
+            Desktop.CheckInputSite(window,info.Focus,pid);
+            foreach(int key in new[]{13,16,17,18,32,91,92})
+                if(GetAsyncKeyState(key)<0)throw new BridgeError("key_held");
+            if(cancel.WaitOne(0))throw new BridgeError("cancelled_before_send");
+            if(ui.CompareElements(button,ui.GetFocusedElement())==0)throw new BridgeError("focus_denied");
+            report.attempted=true;
+            Desktop.PressSpace(window);
         }
 
         // SendInput uses foreground focus. Check both UIA and the native input site
@@ -404,6 +468,8 @@ namespace SkydiveBridge
         {
             View view;
             var timer = Stopwatch.StartNew();
+            string unavailable="send_not_available";
+            int stable=0;
             do
             {
                 if (cancel.WaitOne(80)) throw new BridgeError("cancelled_before_send");
@@ -412,32 +478,49 @@ namespace SkydiveBridge
                 // Resizing a multiline WinUI composer can briefly rebuild its UIA subtree.
                 // Do not type again. Only accept the unique real editor with the exact message.
                 if(edge && (view.Editor==null || ui.CompareElements(view.Editor,editor)==0 || !Exact(view,message,true))){
-                    if(timer.ElapsedMilliseconds>=1550)throw new BridgeError("draft_changed");
+                    stable=0;
+                    if(timer.ElapsedMilliseconds>=3000)throw new BridgeError("draft_changed");
                     if(view.Editor!=null && !view.SavedDraft && view.Editor.CurrentAutomationId=="TaskText" &&
                         Exact(view,message,true))editor=view.Editor;
                     continue;
                 }
                 if (view.Editor == null || ui.CompareElements(view.Editor, editor) == 0
                     || !Exact(view,message,edge)) throw new BridgeError("draft_changed");
-                if (view.Send == null)
-                {
-                    if (timer.ElapsedMilliseconds < 400 || !SupportsEnter(editor)) continue;
-                    Desktop.Verify(pid);
-                    Enter(view, message, cancel, report,edge);
-                    report.submitted = true;
-                    return;
+                if(++stable<2)continue;
+                var button=view.Send;
+                bool enabled=button!=null && button.CurrentIsEnabled!=0;
+                var invoke=enabled ? button.GetCurrentPattern(10000) as IUIAutomationInvokePattern : null;
+                var method=SelectSend(button!=null,enabled,invoke!=null,invoke==null && SupportsEnter(editor),
+                    enabled && invoke==null && button.CurrentIsKeyboardFocusable!=0,timer.ElapsedMilliseconds);
+                if(method!="invoke" && method!="enter" && method!="space"){
+                    if(method!="wait")unavailable=method;
+                    continue;
                 }
-                if (view.Send.CurrentIsEnabled == 0) continue;
                 Desktop.Verify(pid);
                 if (cancel.WaitOne(0)) throw new BridgeError("cancelled_before_send");
-                if (!Exact(view,message,edge)) throw new BridgeError("draft_changed");
-                // After this point an invocation error has an uncertain outcome. Never retry.
-                report.attempted = true;
-                Invoke(view.Send);
-                report.submitted = true;
+                if(method=="space"){
+                    PressSendButton(view,message,cancel,report,edge);
+                }else if(method=="enter"){
+                    // Wait for transient modifiers/focus to settle only before the first attempt.
+                    try{Enter(view,message,cancel,report,edge);}
+                    catch(BridgeError e){
+                        if(report.attempted || (e.Message!="key_held" && e.Message!="focus_denied"))throw;
+                        unavailable=e.Message;
+                        continue;
+                    }
+                }else{
+                    Desktop.CheckWindow(window,pid);
+                    if (button.CurrentProcessId!=pid || button.CurrentIsEnabled==0 || button.CurrentIsOffscreen!=0
+                        || !IsSend(button.CurrentAutomationId,button.CurrentName))throw new BridgeError("button_unavailable");
+                    if (!Exact(view,message,edge)) throw new BridgeError("draft_changed");
+                    if (cancel.WaitOne(0)) throw new BridgeError("cancelled_before_send");
+                    report.attempted=true;
+                    invoke.Invoke();
+                }
+                report.submitted=true;
                 return;
-            } while (timer.ElapsedMilliseconds < 2000);
-            throw new BridgeError("send_not_available");
+            } while (timer.ElapsedMilliseconds < 5000);
+            throw new BridgeError(unavailable);
         }
 
         internal bool Stop()

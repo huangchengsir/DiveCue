@@ -1,5 +1,17 @@
 part of 'main.dart';
 
+String recordingHint(
+  bool independent,
+  bool defaultOn,
+  bool explicit,
+  bool enabled,
+) {
+  if (!independent && !defaultOn) return '当前服务需先开启默认录屏。请重启新版中转以单独录制。';
+  if (explicit) return '仅对此任务开启，每次执行录制全部屏幕和通知，不录音。';
+  if (enabled) return '跟随默认设置，录制全部屏幕和通知，不录音。';
+  return '勾选后将录制全部屏幕和通知，不录音。';
+}
+
 String describePlan(RowData task) {
   final nodes = task['nodes'] as List?;
   if (nodes == null) return task['prompt'];
@@ -184,6 +196,11 @@ class _TaskLibraryState extends State<TaskLibrary> {
   Future<void> act(RowData row, bool remove) async {
     if (busy) return;
     final task = row['task'];
+    final notice = task['recordMode'] == 'task'
+        ? '此任务单独录制全部屏幕和通知。'
+        : task['record'] == true
+        ? '默认录屏开启时将录制全部屏幕。'
+        : '本次不录屏。';
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -194,7 +211,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
           child: Text(
             remove
                 ? '将删除「${task["name"]}」及其定时和外部触发设置，保留执行记录。'
-                : '${describePlan(task)}\n\n请收起敏感窗口并留出键鼠。${task["record"] == true ? "如已开启桌面录屏，将录制所有屏幕。" : "本次不录屏。"}',
+                : '${describePlan(task)}\n\n请收起敏感窗口并留出键鼠。$notice',
           ),
         ),
         actions: [
@@ -221,7 +238,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
         toast('任务已删除');
       } else {
         final result = await runPlan(widget.client, row);
-        toast('已派发  ${result["id"]}');
+        toast('中转已接单  ${result["id"]}');
       }
     } catch (e) {
       toast(planError(e));
@@ -365,6 +382,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
                 12,
                 muted,
               ),
+              if (task['recordMode'] == 'task') txt('独立录屏', 12, indigo),
               if (task['external'] == true)
                 TextButton.icon(
                   onPressed: () async {

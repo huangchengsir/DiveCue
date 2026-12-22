@@ -48,7 +48,7 @@ namespace SkydiveBridge
         [DllImport("user32.dll")]
         static extern IntPtr GetAncestor(IntPtr window, int flags);
 
-        // x64 INPUT with the KEYBDINPUT fields used for a single Enter press.
+        // x64 INPUT with the KEYBDINPUT fields used for a single key pair.
         [StructLayout(LayoutKind.Explicit, Size = 40)]
         struct Input
         {
@@ -61,15 +61,17 @@ namespace SkydiveBridge
         [DllImport("user32.dll")]
         static extern uint SendInput(uint count, Input[] inputs, int size);
 
-        internal static void PressEnter(IntPtr window)
+        internal static void PressEnter(IntPtr window){ Press(window,13,28,"enter_failed"); }
+        internal static void PressSpace(IntPtr window){ Press(window,32,57,"button_key_failed"); }
+        static void Press(IntPtr window,ushort key,ushort scan,string reason)
         {
             const uint Keyboard = 1, KeyUp = 2;
-            var enter = new[] {
-                new Input { Type = Keyboard, Key = 13, Scan = 28 },
-                new Input { Type = Keyboard, Key = 13, Scan = 28, Flags = KeyUp }
+            var pair = new[] {
+                new Input { Type = Keyboard, Key = key, Scan = scan },
+                new Input { Type = Keyboard, Key = key, Scan = scan, Flags = KeyUp }
             };
             if (GetForegroundWindow() != window) throw new BridgeError("focus_denied");
-            if (SendInput(2, enter, Marshal.SizeOf(typeof(Input))) != 2) throw new BridgeError("enter_failed");
+            if (SendInput(2, pair, Marshal.SizeOf(typeof(Input))) != 2) throw new BridgeError(reason);
         }
 
         static bool HasClass(IntPtr window, string expected)

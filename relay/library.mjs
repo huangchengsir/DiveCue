@@ -57,9 +57,10 @@ function validGraph(nodes){
 }
 const graph=z.array(node).min(1).max(24).refine(validGraph);
 const definition=z.strictObject({
-  name:text(60),record:z.boolean(),external:z.boolean(),daily:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  name:text(60),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
   prompt:text(700).optional(),app:z.enum(['auto','msedge']).optional(),expected:text(160).optional(),nodes:graph.optional()
-}).refine(d=>d.nodes?!d.prompt&&!d.app&&!d.expected:!!d.prompt&&!!d.app&&(!d.expected||d.app==='msedge'));
+}).refine(d=>!d.recordMode || d.record)
+  .refine(d=>d.nodes?!d.prompt&&!d.app&&!d.expected:!!d.prompt&&!!d.app&&(!d.expected||d.app==='msedge'));
 const command=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('save'),id:id.optional(),version:key.optional(),task:definition}),
   z.strictObject({op:z.literal('delete'),id,version:key}),

@@ -13,6 +13,7 @@ class LibraryClient extends RelayClient {
         'library': true,
         'desktopApps': ['auto', 'msedge'],
         'desktopVideo': true,
+        'taskVideo': true,
         'desktopRecording': false,
         'state': 'ready',
         'queued': 0,
@@ -76,10 +77,13 @@ void main() {
       expect(find.text('文字问答'), findsNothing);
       await t.enterText(find.byType(TextField).first, '打开计算器');
       await t.pumpAndSettle();
+      await tap(find.text('录制此任务的桌面操作'));
       await tap(find.text('每天定时运行'));
       await tap(find.text('允许外部触发'));
       await tap(find.text('仅保存'));
       expect(client.runs, 0);
+      expect(client.rows.single['task']['record'], true);
+      expect(client.rows.single['task']['recordMode'], 'task');
       expect(client.rows.single['task']['daily'], '09:00');
       expect(find.text('复制触发编号'), findsOneWidget);
       await t.pumpWidget(const SizedBox());
@@ -87,9 +91,13 @@ void main() {
       await t.pumpAndSettle();
       await tap(find.byIcon(Icons.bookmarks_outlined).first);
       await tap(find.byTooltip('编辑'));
+      expect(find.textContaining('仅对此任务开启'), findsOneWidget);
+      await tap(find.text('录制此任务的桌面操作'));
       await tap(find.text('每天定时运行'));
       await tap(find.text('仅保存'));
       expect(client.rows.single['version'], 2);
+      expect(client.rows.single['task']['record'], false);
+      expect(client.rows.single['task'].containsKey('recordMode'), false);
       expect(client.rows.single['task']['daily'], isNull);
       await tap(find.text('运行'));
       await tap(find.text('确认执行'));

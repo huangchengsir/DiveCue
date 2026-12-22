@@ -110,11 +110,12 @@ class SequenceView extends StatefulWidget {
     required this.client,
     required this.screen,
     this.library = false,
+    this.taskVideo = false,
     required this.desktop,
   });
   final FlowDraft? draft;
   final RelayClient client;
-  final bool screen, library, desktop;
+  final bool screen, library, desktop, taskVideo;
   @override
   State<SequenceView> createState() => _SequenceViewState();
 }
@@ -142,7 +143,10 @@ class _SequenceViewState extends State<SequenceView> {
   _Socket? wiring;
   Offset? cursor;
   bool active = false, preview = false;
-  late bool screen = draft.row?['task']['record'] ?? widget.screen;
+  late bool explicit = draft.row?['task']['recordMode'] == 'task';
+  late bool screen =
+      explicit || (widget.screen && draft.row?['task']['record'] != false);
+  bool editedRecording = false;
   List<String> tools = [];
   Future<void> loadTools() async {
     try {
@@ -188,7 +192,10 @@ class _SequenceViewState extends State<SequenceView> {
     try {
       draft.row = await savePlan(widget.client, {
         ...options.data(flow.nodes.first.title),
-        'record': screen,
+        'record': editedRecording
+            ? screen
+            : draft.row?['task']['record'] ?? screen,
+        if (explicit) 'recordMode': 'task',
         'nodes': draft.encode(),
       }, draft.row);
       if (mounted) setState(() => message = '已保存到任务库');
@@ -389,6 +396,7 @@ class _SequenceViewState extends State<SequenceView> {
       edit(() {
         draft.row = null;
         screen = widget.screen;
+        explicit = editedRecording = false;
         draft.serial = template;
         draft.example = template == 7;
         draft.flow = template == 7
@@ -478,7 +486,7 @@ class _SequenceViewState extends State<SequenceView> {
           .where((s) => s.desktop)
           .map((s) => '${s.label}\n${s.prompt}')
           .join('\n\n');
-      final notice = screen && widget.screen ? '将录制全部屏幕和通知。' : '本次不录桌面。';
+      final notice = screen ? '将录制全部屏幕和通知。' : '本次不录桌面。';
       final ok = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
@@ -853,13 +861,24 @@ class _SequenceViewState extends State<SequenceView> {
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
                         dense: true,
-                        title: Text(
-                          widget.screen ? '录制所有桌面步骤，含全部屏幕和通知' : '桌面录屏已关闭',
+                        title: const Text('录制此流程的桌面操作'),
+                        subtitle: Text(
+                          recordingHint(
+                            widget.taskVideo,
+                            widget.screen,
+                            explicit,
+                            screen,
+                          ),
                         ),
-                        value: screen && widget.screen,
-                        onChanged: locked || !widget.screen
+                        value: screen,
+                        onChanged:
+                            locked || (!widget.taskVideo && !widget.screen)
                             ? null
-                            : (v) => edit(() => screen = v!),
+                            : (v) => edit(() {
+                                screen = v!;
+                                explicit = widget.taskVideo && screen;
+                                editedRecording = true;
+                              }),
                       ),
                     ],
                   ],

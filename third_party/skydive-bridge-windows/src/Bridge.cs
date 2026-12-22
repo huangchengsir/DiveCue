@@ -22,6 +22,7 @@ namespace SkydiveBridge
     {
         internal string App, Task, Expected;
         internal int Timeout;
+        internal Action<string> Progress { get; set; }
         internal bool Demo;
         internal bool Probe;
         internal bool Recover;
@@ -121,6 +122,7 @@ namespace SkydiveBridge
                     !job.Automatic && job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");
                 composer.Submit(prompt, cancel, report, job.Automatic || job.App=="msedge");
+                if(job.Progress!=null)job.Progress("sent");
                 var timer = Stopwatch.StartNew();
                 int idle = 0;
                 while (timer.Elapsed.TotalSeconds < job.Timeout && !cancel.WaitOne(180))
@@ -134,7 +136,10 @@ namespace SkydiveBridge
                     }
                     var view = composer.Read();
                     if (view.Voice) throw new BridgeError("voice_active");
-                    if (view.Stop != null) { report.working_observed = true; idle = 0; continue; }
+                    if (view.Stop != null) {
+                        if(!report.working_observed && job.Progress!=null)job.Progress("working");
+                        report.working_observed = true; idle = 0; continue;
+                    }
                     if (!report.working_observed) continue;
                     var state = view.State();
                     if (state != "ready" && state != "collapsed") { idle = 0; continue; }

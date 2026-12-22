@@ -20,8 +20,8 @@ internal sealed class DesktopVideo : Form {
            ||PanelRecorder.IsAgentPointer(93,93,120,0x80800a8)
            ||PanelRecorder.IsAgentPointer(66,30,120,0x82800a8))
             throw new Exception("Invalid Skydive pointer detection");
-        for(int flags=0;flags<16;flags++){
-            if(PanelRecorder.ShouldRecordDesktop((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0)!=(flags==1))
+        for(int flags=0;flags<32;flags++){
+            if(PanelRecorder.ShouldRecordDesktop((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,(flags&16)!=0)!=((flags&17)!=0&&(flags&14)==0))
                 throw new InvalidOperationException("Unsafe recording policy");
         }
         SetThreadDpiAwarenessContext(new IntPtr(-4));

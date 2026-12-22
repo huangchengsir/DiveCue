@@ -54,6 +54,16 @@ const failures = {
   'probe_write_mismatch': '未能核对刚写入的测试标记',
   'focus_denied': '无法获得输入焦点，请确认 Skydive 输入框可用',
   'panel_focus_denied': '旧版面板未能切到前台，请确认桌面未锁定且没有弹窗',
+  'button_unavailable': '发送按钮状态已变化，请核对 Skydive 输入框',
+  'send_not_available': '未识别到可用的发送按钮或回车提示，请核对 Skydive 输入框',
+  'send_disabled': 'Skydive 的发送按钮尚未启用，请检查登录和输入框',
+  'button_not_invokable': '当前 Skydive 发送按钮不支持自动点击，未尝试发送',
+  'ambiguous_send': '发现多个发送按钮，已停止以免误发',
+  'draft_retained': '已尝试发送，但指令仍在输入框，未观察到执行。请先核对，避免重复发送',
+  'unexpected_input_site': '焦点不在 Skydive 的输入控件内，未按回车',
+  'key_held': '检测到按键未松开，已停止发送',
+  'button_key_failed': '未能确认按钮激活结果，请先核对 Skydive',
+  'enter_failed': '未能确认回车发送结果，请先核对 Skydive',
   'draft_changed': 'Skydive 输入框内容发生变化，请核对草稿',
   'finished_unverified': 'Skydive 已结束，请在目标应用中核对结果',
   'expected_already_present': '预期文字已在窗口中，未派发',
@@ -245,6 +255,12 @@ class _HomeState extends State<Home> {
       available && waiting && !blocked && h['canResume'] != false;
   String get status => switch (phase) {
     'ready' || 'paused' when blocked && h['history'] != 'error' => clientIssue!,
+    'ready' when active && h['current']?['action'] == 'desktop' =>
+      h['current']['working'] == true
+          ? 'Skydive 执行中'
+          : h['current']['attempted'] == true
+          ? '等待执行确认'
+          : '正在派发',
     'ready' => active ? '正在执行' : '服务就绪',
     'paused' => '派发已暂停',
     'starting' => '等待授权',
@@ -456,6 +472,7 @@ class _HomeState extends State<Home> {
               (h['desktopApps'] as List? ?? const []).contains('auto') &&
               h['desktopVideo'] == true,
           screen: h['desktopRecording'] == true,
+          taskVideo: h['taskVideo'] == true,
           library: hasLibrary,
         ),
       ),
@@ -479,7 +496,10 @@ class _HomeState extends State<Home> {
     final options = PlanOptions(row);
     final supported = h['desktopVideo'] == true;
     final screen = h['desktopRecording'] == true;
-    bool record = saved?['record'] ?? screen;
+    final independent = h['taskVideo'] == true;
+    bool explicit = saved?['recordMode'] == 'task';
+    bool record = explicit || (screen && saved?['record'] != false);
+    bool editedRecording = false;
     bool busy = false, multi = false, savedOnly = false;
     final useLibrary = hasLibrary;
     final id = widget.client.newId();
@@ -523,7 +543,10 @@ class _HomeState extends State<Home> {
                 row = await savePlan(widget.client, {
                   ...spec,
                   ...options.data(prompt.trim()),
-                  'record': record,
+                  'record': editedRecording
+                      ? record
+                      : saved?['record'] ?? record,
+                  if (explicit) 'recordMode': 'task',
                 }, row);
                 if (run) {
                   dispatched = true;
@@ -536,6 +559,7 @@ class _HomeState extends State<Home> {
                   'action': 'desktop',
                   ...spec,
                   if (supported && !record) 'record': false,
+                  if (explicit) 'recordMode': 'task',
                 });
               }
               savedOnly = !run;
@@ -645,19 +669,17 @@ class _HomeState extends State<Home> {
                       CheckboxListTile(
                         contentPadding: EdgeInsets.zero,
                         controlAffinity: ListTileControlAffinity.leading,
-                        title: txt(
-                          screen
-                              ? (useLibrary ? '录制此任务的桌面操作' : '录制本次桌面操作')
-                              : '桌面录屏已关闭',
-                        ),
+                        title: txt(useLibrary ? '录制此任务的桌面操作' : '录制本次桌面操作'),
                         subtitle: Text(
-                          screen ? '包括所有显示器上的窗口和通知，不录音。' : '可在偏好设置或托盘中开启。',
+                          recordingHint(independent, screen, explicit, record),
                         ),
-                        value: record && screen,
-                        onChanged: busy || !screen
+                        value: record,
+                        onChanged: busy || (!independent && !screen)
                             ? null
                             : (v) {
                                 record = v!;
+                                explicit = independent && record;
+                                editedRecording = true;
                                 changed();
                               },
                       ),
@@ -720,8 +742,8 @@ class _HomeState extends State<Home> {
           : savedOnly
           ? '已保存到任务库'
           : useLibrary
-          ? '已保存并派发'
-          : '已提交  $id',
+          ? '已保存，中转已接单，等待 Skydive 执行'
+          : '中转已接单，等待 Skydive 执行  $id',
     );
     await refresh(force: true);
   }
@@ -987,7 +1009,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('Windows   /   v0.3.7', 11, muted),
+                    txt('Windows   /   v0.3.8', 11, muted),
                   ],
                 ),
               ),
@@ -1538,7 +1560,18 @@ class _HomeState extends State<Home> {
                   txt('历史索引不保存回答正文', 13, muted),
                   gap(14),
                 ],
-                if (r['submitted'] == false && r['state'] != 'verified')
+                if (r['action'] == 'desktop' &&
+                    r['attempted'] != null &&
+                    r['state'] != 'verified')
+                  Text(
+                    r['working'] == true
+                        ? '已观察到 Skydive 开始执行'
+                        : r['attempted'] == true
+                        ? '已尝试发送，未确认 Skydive 开始执行'
+                        : '未尝试发送到 Skydive',
+                    style: type(13, color: muted),
+                  )
+                else if (r['submitted'] == false && r['state'] != 'verified')
                   Text('未派发到 Skydive', style: type(13, color: muted)),
                 if (r['reason'] != null &&
                     ![
@@ -1547,7 +1580,9 @@ class _HomeState extends State<Home> {
                       'draft_recovered',
                     ].contains(r['reason']))
                   Text(
-                    failures[r['reason']] ?? r['reason'],
+                    failures.containsKey(r['reason'])
+                        ? '${failures[r['reason']]}（${r['reason']}）'
+                        : r['reason'],
                     style: type(14, color: warm),
                   ),
                 if (r['toolError'] != null)
@@ -1712,8 +1747,8 @@ class _HomeState extends State<Home> {
           if (h.containsKey('desktopRecording'))
             item(
               Icons.screen_share_outlined,
-              '桌面录屏',
-              '桌面任务执行时录制所有显示器，包含其他窗口和通知。无音频，MP4 仅存本机。单次可在托盘停录。',
+              '新任务默认录屏',
+              '录制全部显示器和通知，无音频。单独开启录屏的任务不受此开关影响。可在托盘停止当前录屏。',
               Switch(
                 value: h['desktopRecording'] == true,
                 onChanged: changing || old

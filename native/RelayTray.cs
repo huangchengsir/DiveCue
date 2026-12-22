@@ -69,7 +69,7 @@ internal sealed class RelayTray : IDisposable {
     internal bool Recording {get{return !File.Exists(Disabled);}}
     static readonly string DesktopFlag=Path.Combine(Path.GetDirectoryName(History),"desktop-recording.on");
     internal bool DesktopRecording {get{return File.Exists(DesktopFlag);}}
-    readonly ToolStripMenuItem desktopRecording=new ToolStripMenuItem("录制桌面任务（所有屏幕，含通知）"){CheckOnClick=true};
+    readonly ToolStripMenuItem desktopRecording=new ToolStripMenuItem("新任务默认录屏（所有屏幕，含通知）"){CheckOnClick=true};
     readonly ToolStripMenuItem stopVideo=new ToolStripMenuItem("停止本次录屏"){Enabled=false};
     PanelRecorder activeScreen;
     internal void SetScreen(PanelRecorder movie){
@@ -124,7 +124,7 @@ internal sealed class RelayTray : IDisposable {
             try{
                 if(desktopRecording.Checked)File.WriteAllText(DesktopFlag,"on");
                 else{File.Delete(DesktopFlag);StopDesktop();}
-                Status(DesktopRecording?"后续桌面任务将录屏":"已关闭桌面录屏");
+                Status(DesktopRecording?"新任务默认录屏":"已关闭默认录屏，保留任务单独设置");
             }catch(Exception){desktopRecording.Checked=DesktopRecording;Status("无法保存录屏设置");}
         };
         menu.Items.Add(desktopRecording);
@@ -175,7 +175,18 @@ internal sealed class RelayTray : IDisposable {
             icon.ShowBalloonTip(5000,"录像未保存",ok?"任务已完成。请检查磁盘空间和视频编码器。":"任务未核验，录像未保存。请先检查 Skydive。",ToolTipIcon.Warning);
           }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对目标应用。",ToolTipIcon.Info);
           else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
-        else if(!ok)icon.ShowBalloonTip(4000,"DiveCue","任务未核验，已暂停。请检查 Skydive 后从托盘恢复。",ToolTipIcon.Warning);
+        else if(!ok)icon.ShowBalloonTip(5500,"DiveCue · 已暂停",FailureHint(detail)+"（"+detail+"）请核对执行记录。",ToolTipIcon.Warning);
+    }
+    static string FailureHint(string detail){
+        switch(detail){
+            case "draft_present":return "已有草稿，未覆盖。";
+            case "draft_changed":return "输入框内容变化，未发送。";
+            case "focus_denied":return "输入框未获得焦点。";
+            case "send_disabled":return "发送按钮未启用。";
+            case "send_not_available":case "button_not_invokable":return "没有可用的自动发送方式。";
+            case "draft_retained":return "已尝试发送，草稿仍在，请勿重复派发。";
+            default:return "未确认任务结果。";
+        }
     }
     public void Dispose(){
         disposed=true;timer.Stop();timer.Dispose();

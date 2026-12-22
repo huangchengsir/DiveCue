@@ -76,8 +76,8 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     }catch{return null;}
   }
   const library=libraryFile&&controlKey?openLibrary(libraryFile,{revision,now,launch(task,versions,source,id){
-    const {nodes,app,prompt,expected,record}=task;
-    const request={action:'desktop',id,app:app??'auto',prompt:prompt??'graph',...(expected?{expected}:{}),...(!record?{record:false}:{})};
+    const {nodes,app,prompt,expected,record,recordMode}=task;
+    const request={action:'desktop',id,app:app??'auto',prompt:prompt??'graph',...(expected?{expected}:{}),...(!record?{record:false}:recordMode?{recordMode}:{})};
     let reply;
     submit(request,(code,data)=>{reply={code,data}},({manual:'任务库',timer:'定时',external:'外部触发'})[source],true,nodes?{nodes,versions}:undefined);
     return reply;
@@ -125,7 +125,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   const sendJob=(job,line)=>{
     job.round=++round;
     log('dispatch',job.result.id,round,workerPid);
-    worker.stdin.write((job.noVideo?'NO_VIDEO ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
+    worker.stdin.write((job.noVideo?'NO_VIDEO ':job.taskVideo?'TASK_VIDEO ':'')+line+(job.version?' '+job.version:'')+(job.token?' '+job.token:'')+'\n');
   };
   async function prepare(job){
     const r=job.result;
@@ -220,6 +220,15 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       if(/^\d{1,9}$/.test(elapsed))active.result.toolMs=Number(elapsed);
       persist({...active.result,state:'tool'});
       for(const ws of sockets.clients)if(ws.follow.has(active.result.id))send(ws,{type:'task.tool',task:active.result});
+      return;
+    }
+    if(resident && event==='STAGE'){
+      if(active && !active.probe && active.result.action==='desktop' && Number(n)===active.round && Number(pid)===workerPid){
+        const task=active.result;
+        if(reason==='sent' && !task.attempted){
+          task.attempted=true;task.submitted=true;
+        }else if(reason==='working' && task.submitted)task.working=true;
+      }
       return;
     }
     if(resident && event==='VIDEO'){
@@ -356,7 +365,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,taskVideo:true,queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
       if(req.method!=='POST'||(!edge&&!plans&&req.url!=='/control'))return reply(405);
@@ -389,6 +398,9 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(edge&&o?.steps!==undefined&&(o?.app!=='auto'||o?.expected!==undefined||o?.probe!==undefined))return reply(400);
     const noVideo=o?.record===false;
     if(noVideo)delete o.record;
+    // Only the authenticated desktop route or an already saved plan may opt in.
+    const taskVideo=edge && !noVideo && o?.probe===undefined && o?.recordMode==='task';
+    if(taskVideo)delete o.recordMode;
     let confirmed;
     if(channel==='控制台' && o?.toolRevision!==undefined){
       confirmed=o.toolRevision;
@@ -412,7 +424,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     const spec=edgeCommand||taskSpec(o);
     if(!spec)return reply(400);
     const old=tasks.get(o.id);
-    if(old)return old.line===spec[0] && old.noVideo===noVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
+    if(old)return old.line===spec[0] && old.noVideo===noVideo && old.taskVideo===taskVideo && JSON.stringify(old.steps)===JSON.stringify(steps)?reply(200,old.result):reply(409,{error:'id_conflict'});
     if(draining)return reply(503,{error:'draining'});
     if(stopped||!workerPid)return reply(503,{error:'unavailable'});
     if(storageError)return reply(503,{error:'history_write_failed'});
@@ -432,7 +444,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
         if(['verified','review','cancelled','unverified'].includes(item.result.state)){tasks.delete(id);break;}
       }
     }
-    const j={noVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
+    const j={noVideo,taskVideo,line:spec[0],expected:spec[1],result:{id:o.id,action:o.action,state:'queued',clicked:false,verified:false}};
     if(edge){j.check=!!o.expected;j.probe=o.probe;j.result.app=o.app??'auto';delete j.result.clicked;}
     if(spec[1]===null)j.token=randomBytes(12).toString('hex');
     if(graph){j.graph=graph;j.result.steps=[];j.result.stepCount=graph.nodes.length;}

@@ -107,6 +107,7 @@ internal static class DiveCueHost {
                     if(DesktopLine(line)){
                         if(target.HasExited)return 4;
                         var edge=DesktopJob(line);
+                        edge.Progress=phase=>output.WriteLine("STAGE "+i+" "+Pid+" "+phase);
                         var result=ExecuteOnce(edge,cancel);
                         bool matched=edge.Probe||edge.Recover ? result.verified && !result.attempted && !result.submitted :
                             result.verified && result.submitted && result.working_observed;
@@ -160,17 +161,20 @@ internal static class DiveCueHost {
                                 }
                                 if(line==null || line=="end"){writer.WriteLine("end");break;}
                                 bool noVideo=line.StartsWith("NO_VIDEO ",StringComparison.Ordinal);
+                                bool taskVideo=line.StartsWith("TASK_VIDEO ",StringComparison.Ordinal);
                                 if(noVideo)line=line.Substring(9);
+                                if(taskVideo)line=line.Substring(11);
                                 if(DesktopLine(line)){
                                     var edge=DesktopJob(line);
                                     PanelRecorder desktopMovie=null;
                                     string desktopClip="off",result;
                                     form.Invoke(new Action(()=>{
                                         tray.Status(edge.App=="auto"?"桌面执行 · 自动选择应用":"桌面执行 · Microsoft Edge");
-                                        if(PanelRecorder.ShouldRecordDesktop(tray.DesktopRecording,noVideo,edge.Probe,edge.Recover)){
+                                        bool defaultOn=tray.DesktopRecording;
+                                        if(PanelRecorder.ShouldRecordDesktop(defaultOn,noVideo,edge.Probe,edge.Recover,taskVideo)){
                                             desktopClip="failed";
                                             try{
-                                                desktopMovie=new PanelRecorder(null,RelayTray.History,PanelRecorder.DesktopBounds,()=>tray.DesktopRecording);
+                                                desktopMovie=new PanelRecorder(null,RelayTray.History,PanelRecorder.DesktopBounds,()=>taskVideo || tray.DesktopRecording);
                                                 tray.SetScreen(desktopMovie);
                                             }catch(Exception){tray.Status("录屏不可用，继续执行");}
                                         }
@@ -178,6 +182,11 @@ internal static class DiveCueHost {
                                     try{
                                         writer.WriteLine(line);
                                         result=reader.ReadLine();
+                                        string prefix="STAGE "+i+" "+proc.Id+" ";
+                                        while(result==prefix+"sent" || result==prefix+"working"){
+                                            Emit(result);
+                                            result=reader.ReadLine();
+                                        }
                                     }finally{
                                         try{
                                             if(desktopMovie!=null)form.Invoke(new Action(()=>{
