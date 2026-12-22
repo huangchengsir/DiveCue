@@ -52,6 +52,8 @@ void main() {
     final mock = Mock();
     mock.data.addAll({
       'desktopApps': ['auto', 'msedge'],
+      'desktopVideo': true,
+      'desktopRecording': true,
       'state': 'ready',
       'history': 'ready',
       'failure': null,
@@ -64,8 +66,20 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('桌面执行'));
     await t.pumpAndSettle();
-    expect(find.text('自动选择应用 · 支持跨应用'), findsOneWidget);
-    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.text('自动选择应用'), findsOneWidget);
+    expect(find.text('仅 Edge'), findsOneWidget);
+    await t.tap(find.text('仅 Edge'));
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    await t.tap(find.text('自动选择应用'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      true,
+    );
+    await t.ensureVisible(find.text('录制本次桌面操作'));
+    await t.tap(find.text('录制本次桌面操作'));
+    await t.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
     await t.enterText(find.byType(TextField), '打开计算器和记事本');
     await t.pumpAndSettle();
@@ -73,7 +87,7 @@ void main() {
     await t.pumpAndSettle();
     expect(mock.desktopJob?['app'], 'auto');
     expect(mock.desktopJob?.containsKey('expected'), false);
-    expect(mock.desktopJob?.containsKey('record'), false);
+    expect(mock.desktopJob?['record'], false);
     await t.pumpWidget(const SizedBox());
   });
   testWidgets(

@@ -375,15 +375,17 @@ namespace SkydiveBridge
             if (state != "ready") throw new BridgeError(state);
             if (cancel.WaitOne(0)) throw new BridgeError("cancelled");
             var editor = view.Editor;
-            if (edge && editor.CurrentIsKeyboardFocusable != 0) editor.SetFocus();
+            // Request focus on the verified WinUI editor before foreground activation.
+            // Re-read it before writing, as WinUI can rebuild the editor on focus.
+            if (editor.CurrentIsKeyboardFocusable != 0) editor.SetFocus();
             if (SupportsEnter(editor) && Desktop.GetForegroundWindow() != window) Desktop.Activate(window, pid);
             if (editor.CurrentIsKeyboardFocusable != 0) editor.SetFocus();
-            if(edge){
-                Thread.Sleep(350);
-                view=Read();
-                if(view.State()!="ready" || view.Editor==null)throw new BridgeError(view.State());
-                editor=view.Editor;
-            }
+            if(cancel.WaitOne(350))throw new BridgeError("cancelled");
+            view=Read();
+            if(view.State()!="ready" || view.Editor==null)throw new BridgeError(view.State());
+            editor=view.Editor;
+            if(SupportsEnter(editor) && Desktop.GetForegroundWindow()!=window)
+                throw new BridgeError("focus_denied");
             var value = view.Value();
             if (!String.IsNullOrEmpty(value.CurrentValue)) throw new BridgeError("draft_present");
             value.SetValue(message);

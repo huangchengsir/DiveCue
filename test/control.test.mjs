@@ -9,7 +9,7 @@ import {createMcp} from '../relay/mcp.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {openHistory} from '../relay/history.mjs';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -31,7 +31,7 @@ async function setup(t,{initial='running',...options}={}){
   const res=await fetch(s.url+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+s.key,'content-type':'application/json',...(admin?{'x-relay-control':control}:{})},body:body?JSON.stringify(body):undefined});
   assert.equal(res.status,status);return res.json();
  }
- return {s,req,emit,lines,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
+ return {s,req,emit,lines,dir,down:v=>{fail=v},submit:(id,code=123456,status=202)=>req('/tasks',{id,action:'fill',code},status,false),
   pass:(n,code=123456)=>{emit('MATCH '+n+' '+code);emit('PASS '+n+' 222 verified 100 True True True True False');}};
 }
 test('composer probe has a fixed command and never counts as a submitted task',async t=>{
@@ -42,10 +42,12 @@ test('composer probe has a fixed command and never counts as a submitted task',a
  await req('/tasks',job,400);
  await req('/desktop',job,202);
  assert.deepEqual(lines,['edge probe -']);
+ emit('VIDEO 1 failed');
  emit('PASS 1 222 draft_cleaned 800 False False False True False');
  const receipt=await req('/tasks/selftest');
  assert.equal(receipt.verified,true);assert.equal(receipt.submitted,false);
  assert.equal(receipt.source,'composer');
+ assert.equal(receipt.recording,'off');
  assert.equal((await req('/health')).state,'ready');
 });
 test('only a control client can recover a known draft, and recovery never submits',async t=>{
@@ -87,6 +89,44 @@ test('draft mismatch pauses dispatch and does not cause a resend',async t=>{
  assert.equal((await req('/health')).state,'paused');
  assert.equal(lines.length,1);
 });
+test('desktop recordings follow the correct round, including failed verification',async t=>{
+ const {dir,req,emit,lines}=await setup(t);
+ const job={action:'desktop',id:'screen',prompt:'计算'};
+ const video='a'.repeat(32)+'.mp4';
+ writeFileSync(join(dir,video),'test');
+ assert.equal((await req('/dashboard')).desktopVideo,true);
+ await req('/desktop',job,202);
+ emit('VIDEO 1 '+video);
+ emit('VIDEO 2 off');
+ emit('FAIL 1 222 finished_unverified 100 True True True False False');
+ assert.equal((await req('/tasks/screen')).recording,video);
+ assert.equal((await req('/dashboard')).rows[0].video,video);
+ await req('/desktop',{...job,id:'screen2',app:'msedge',expected:'42'},202);
+ emit('VIDEO 2 failed');
+ emit('PASS 2 222 verified 101 True True True True False');
+ const row=(await req('/dashboard')).rows[0];
+ assert.equal(row.recording,'failed');
+ assert.equal(row.state,'verified');
+ await req('/desktop',{...job,id:'screen3'},202);
+ emit('VIDEO 3 '+video);
+ emit('FAIL 3 222 timeout 120001 True True True False True');
+ const last=(await req('/dashboard')).rows[0];
+ assert.equal(last.state,'unverified');
+ assert.equal(last.video,video);
+ assert.equal(lines.length,3);
+});
+test('desktop opt-out cannot be overridden, including by a stale video receipt',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={action:'desktop',id:'private',app:'msedge',prompt:'测试'};
+ await req('/desktop',{...job,record:true},400);
+ await req('/desktop',{...job,record:false},202);
+ await req('/desktop',job,409);
+ assert.match(lines[0],/^NO_VIDEO edge /);
+ emit('VIDEO 1 '+ 'f'.repeat(32)+'.mp4');
+ emit('FAIL 1 222 finished_unverified 100 True True True False False');
+ assert.equal((await req('/dashboard')).rows[0].recording,'off');
+ assert.equal(lines.length,1);
+});
 test('automatic desktop delegates app choice, requires control and reports review',async t=>{
  const {req,emit,lines}=await setup(t);
  const job={action:'desktop',id:'auto1',prompt:'用计算器计算，在记事本写下结果'};
@@ -116,7 +156,7 @@ test('Edge requires control credentials, validates the target and excludes ordin
  const job={action:'desktop',id:'edge1',app:'msedge',prompt:'打开项目主页'};
  await req('/desktop',job,403,false);
  await req('/tasks',job,400);
- for(const patch of [{app:'cmd'},{prompt:'a\nb'},{expected:''},{expected:'a'.repeat(161)},{prompt:'x'.repeat(701)},{record:false},{steps:[]},{id:'\n'},{action:'ask'}]){
+ for(const patch of [{app:'cmd'},{prompt:'a\nb'},{expected:''},{expected:'a'.repeat(161)},{prompt:'x'.repeat(701)},{record:true},{steps:[]},{id:'\n'},{action:'ask'}]){
    await req('/desktop',{...job,...patch},400);
  }
  assert.equal(lines.length,0);

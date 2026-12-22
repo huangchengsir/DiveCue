@@ -110,7 +110,13 @@ namespace SkydiveBridge
                 }
                 // Edge may be in the background. Let Skydive select the requested tab.
                 if (job.Demo || job.App=="msedge") Desktop.CheckWindow(target, pid);
-                else if(!job.Automatic) Desktop.Activate(target, pid);
+                else if(!job.Automatic){
+                    try { Desktop.Activate(target, pid); }
+                    catch(BridgeError e){
+                        if(e.Message!="focus_denied" || job.App!="RelayCheck")throw;
+                        throw new BridgeError("panel_focus_denied");
+                    }
+                }
                 Func<bool> matches = () => job.Demo ? fixture.Verified :
                     !job.Automatic && job.Expected.Length != 0 && Desktop.HasText(ui, target, pid, job.Expected);
                 if (matches()) throw new BridgeError("expected_already_present");

@@ -200,7 +200,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     }
     if(resident && event==='VIDEO'){
       if(active && Number(n)===active.round && /^(?:[a-f0-9]{32}\.mp4|off|failed)$/.test(pid)){
-        active.result.recording=pid;
+        active.result.recording=active.noVideo||active.probe?'off':pid;
       }
       return;
     }
@@ -243,7 +243,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const review=observed&&!active.check&&event==='FAIL'&&reason==='finished_unverified'&&verified==='False';
       Object.assign(r,{state:matched?'verified':review?'review':'unverified',bridgeState:reason,
         workerPid,elapsedMs:Number(elapsed),attempted:attempted==='True',submitted:submitted==='True',
-        working:working==='True',verified:matched,stopSent:stop==='True',recording:'off'});
+        working:working==='True',verified:matched,stopSent:stop==='True',recording:r.recording??'off'});
       if(matched)r.source='window_text';
       notify(r);active=null;
       if(draining)return abort('tray_exit');
@@ -330,7 +330,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),desktopApps:['auto','msedge'],queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),desktopApps:['auto','msedge'],desktopVideo:true,queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
       if(req.method!=='POST'||(!edge&&req.url!=='/control'))return reply(405);
@@ -354,6 +354,8 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     submit(o,reply,source==='mcp'?'MCP':source==='ui'?'控制台':'HTTP');
   });
   function submit(o,reply,channel='WebSocket',edge=false){
+    const noVideo=o?.record===false;
+    if(noVideo)delete o.record;
     const edgeCommand=edge && desktopSpec(o);
     if(edge&&!edgeCommand)return reply(400,{error:'invalid_task'});
     let confirmed;
@@ -362,8 +364,6 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       if(!o.tool||typeof confirmed!=='string'||!/^[a-f0-9]{64}$/.test(confirmed))return reply(400);
       delete o.toolRevision;
     }
-    const noVideo=o?.record===false;
-    if(noVideo)delete o.record;
     let steps,confirmedSteps;
     if(o?.steps!==undefined){
       if(o.action!=='ask'||o.tool!==undefined||!resident||!queryTool)return reply(400);

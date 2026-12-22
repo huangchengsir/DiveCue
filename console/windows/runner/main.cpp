@@ -8,8 +8,9 @@
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   const bool studio = wcscmp(command_line, L"--studio") == 0;
-  const auto title = studio ? L"DiveCue Studio" : L"DiveCue";
-  HANDLE singleton = CreateMutexW(nullptr, FALSE, studio ? L"Local\\DiveCue.Studio" : L"Local\\DiveCue.Console");
+  const bool replay = wcsncmp(command_line, L"--replay ", 9) == 0;
+  const auto title = replay ? L"DiveCue Replay" : studio ? L"DiveCue Studio" : L"DiveCue";
+  HANDLE singleton = replay ? nullptr : CreateMutexW(nullptr, FALSE, studio ? L"Local\\DiveCue.Studio" : L"Local\\DiveCue.Console");
   if (singleton && GetLastError() == ERROR_ALREADY_EXISTS) {
     if (auto existing = FindWindowW(L"SKYDIVE_RELAY_FLUTTER_WINDOW", title)) {
       if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE);

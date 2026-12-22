@@ -1,4 +1,4 @@
-// Input is the Relay panel rendered by the unprivileged host, no desktop or audio capture.
+// Raw RGB32 from the host. This process never opens a capture device.
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -9,8 +9,8 @@
 #include <fcntl.h>
 #include <vector>
 using Microsoft::WRL::ComPtr;
-constexpr UINT32 W=960,H=660,FPS=5;
-constexpr DWORD bytes=W*H*4;
+static UINT32 W=960,H=660;
+constexpr UINT32 FPS=5;
 constexpr LONGLONG duration=10000000/FPS;
 #define CHECK(expr) do { HRESULT hr_=(expr); if(FAILED(hr_)){fwprintf(stderr,L"MF line %d: %08lX\n",__LINE__,(unsigned long)hr_);return hr_;} } while(0)
 HRESULT format(IMFMediaType *type,const GUID& subtype){
@@ -29,13 +29,14 @@ HRESULT encode(const wchar_t *file){
     CHECK(MFCreateSinkWriterFromURL(file,nullptr,nullptr,&writer));
     CHECK(MFCreateMediaType(&out));
     CHECK(format(out.Get(),MFVideoFormat_H264));
-    CHECK(out->SetUINT32(MF_MT_AVG_BITRATE,900000));
+    CHECK(out->SetUINT32(MF_MT_AVG_BITRATE,W==1920?4000000:900000));
     CHECK(writer->AddStream(out.Get(),&index));
     CHECK(MFCreateMediaType(&in));
     CHECK(format(in.Get(),MFVideoFormat_RGB32));
     CHECK(in->SetUINT32(MF_MT_DEFAULT_STRIDE,W*4));
     CHECK(writer->SetInputMediaType(index,in.Get(),nullptr));
     CHECK(writer->BeginWriting());
+    const DWORD bytes=W*H*4;
     std::vector<BYTE> pixels(bytes);
     DWORD tick=0;
     int last=-1;
@@ -60,7 +61,9 @@ HRESULT encode(const wchar_t *file){
     return writer->Finalize();
 }
 int wmain(int argc,wchar_t **argv){
-    if(argc!=2 || _setmode(_fileno(stdin),_O_BINARY)==-1)return 1;
+    if(argc==3 && wcscmp(argv[2],L"--desktop")==0){W=1920;H=1080;}
+    else if(argc!=2)return 1;
+    if(_setmode(_fileno(stdin),_O_BINARY)==-1)return 1;
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     if(FAILED(MFStartup(MF_VERSION)))return 3;
     HRESULT status=encode(argv[1]);

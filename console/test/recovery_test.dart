@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay_console/client.dart';
 import 'package:relay_console/main.dart';
@@ -60,7 +61,7 @@ Future<void> startFlow(WidgetTester t, WorkflowFixture client) async {
   await t.pumpWidget(ConsoleApp(client: client, studio: true));
   await t.pumpAndSettle();
   await tap(t, find.byTooltip('选择已保存查询'));
-  await tap(t, find.text('orders').last);
+  await tap(t, find.widgetWithText(MenuItemButton, 'orders'));
   await tap(t, find.text('加入编排'));
   await t.enterText(find.widgetWithText(TextField, '任务说明'), '核对订单');
   await t.pumpAndSettle();
@@ -69,6 +70,22 @@ Future<void> startFlow(WidgetTester t, WorkflowFixture client) async {
 }
 
 void main() {
+  void mockPlayback(WidgetTester t, String clip) {
+    const ch = MethodChannel('divecue/replay');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ch, (call) async {
+      if (call.method == 'open') {
+        expect(call.arguments, clip);
+        return 42;
+      }
+      if (call.method == 'frame') {
+        return [(call.arguments as int).clamp(0, 22000), 22200, 16 / 9];
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+  }
+
   test('classify only explicit refusals and validate the relay text limit', () {
     for (final reason in [
       'http_503 paused',
@@ -149,7 +166,7 @@ void main() {
       await t.pumpWidget(ConsoleApp(client: client, studio: true));
       await t.pumpAndSettle();
       await tap(t, find.byTooltip('选择已保存查询'));
-      await tap(t, find.text('orders').last);
+      await tap(t, find.widgetWithText(MenuItemButton, 'orders'));
       await tap(t, find.text('加入编排'));
       await t.enterText(find.widgetWithText(TextField, '任务说明'), '测试');
       await t.pumpAndSettle();
@@ -217,6 +234,49 @@ void main() {
     },
   );
 
+  testWidgets('review desktop video from history without resubmitting', (
+    t,
+  ) async {
+    final client = TextFixture();
+    const clip = '12345678901234567890123456789012.mp4';
+    client.data['rows'] = [
+      {
+        'id': 'desktop-clip',
+        'action': 'desktop',
+        'state': 'review',
+        'video': clip,
+      },
+    ];
+    await t.pumpWidget(ConsoleApp(client: client));
+    await t.pumpAndSettle();
+    await tap(t, find.byIcon(Icons.history_rounded).first);
+    await tap(t, find.text('有录像'));
+    await tap(t, find.text('desktop-clip'));
+    mockPlayback(t, clip);
+    await t.tap(find.text('播放桌面录像'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pump(const Duration(milliseconds: 150));
+    expect(client.played, isEmpty);
+    expect(find.byType(Texture), findsOneWidget);
+    await t.tap(find.byTooltip('暂停'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('播放'), findsOneWidget);
+    await t.tap(find.byTooltip('前进 5 秒'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<Slider>(find.byType(Slider)).value,
+      greaterThanOrEqualTo(5000),
+    );
+    await t.tap(find.byTooltip('放大'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('还原'), findsOneWidget);
+    await t.tap(find.byTooltip('关闭回放'));
+    await t.pumpAndSettle();
+    expect(client.desktopJob, isNull);
+    await t.pumpWidget(const SizedBox());
+  });
+
   testWidgets('play only the selected local recording', (t) async {
     final client = TextFixture();
     const clip = '12345678901234567890123456789012.mp4';
@@ -231,8 +291,15 @@ void main() {
     expect(find.text('播放录像'), findsNothing);
     await tap(t, find.text('关闭'));
     await tap(t, find.text('wanted'));
-    await tap(t, find.text('播放录像'));
-    expect(client.played, ['play $clip']);
+    mockPlayback(t, clip);
+    await t.tap(find.text('播放录像'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pump(const Duration(milliseconds: 150));
+    expect(client.played, isEmpty);
+    expect(find.byType(ReplayView), findsOneWidget);
+    await t.tap(find.byTooltip('关闭回放'));
+    await t.pumpAndSettle();
     await t.pumpWidget(const SizedBox());
   });
 

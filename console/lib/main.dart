@@ -3,12 +3,17 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'client.dart';
+import 'sequence.dart';
 
 part 'studio.dart';
+part 'replay.dart';
+part 'choices.dart';
+part 'sequence_view.dart';
 
 const ink = Color(0xff192238),
     muted = Color(0xff637089),
@@ -39,11 +44,13 @@ const labels = {
   'step': '查询步骤',
 };
 const failures = {
+  'collapsed': 'Skydive 输入面板已收起，请重新唤起后再试',
   'draft_unavailable': '当前没有可核对的编辑框，未清除草稿',
   'draft_mismatch': '原指令与当前草稿不匹配，已保留草稿',
   'probe_cleanup_failed': '未能确认测试指令已清空，请检查 Skydive',
   'probe_write_mismatch': '未能核对刚写入的测试标记',
   'focus_denied': '无法获得输入焦点，请确认 Skydive 输入框可用',
+  'panel_focus_denied': '问答面板未能切到前台，请确认桌面未锁定且没有弹窗',
   'draft_changed': 'Skydive 输入框内容发生变化，请核对草稿',
   'finished_unverified': 'Skydive 已结束，请在目标应用中核对结果',
   'expected_already_present': '预期文字已在窗口中，未派发',
@@ -97,11 +104,23 @@ Widget txt(
   overflow: TextOverflow.ellipsis,
 );
 void main(List<String> args) => runApp(
-  ConsoleApp(client: RelayClient(), studio: args.contains('--studio')),
+  ConsoleApp(
+    client: RelayClient(),
+    studio: args.contains('--studio'),
+    replay: args.length == 2 && args.first == '--replay' && validClip(args.last)
+        ? args.last
+        : null,
+  ),
 );
 
 class ConsoleApp extends StatelessWidget {
-  const ConsoleApp({super.key, required this.client, this.studio = false});
+  const ConsoleApp({
+    super.key,
+    required this.client,
+    this.studio = false,
+    this.replay,
+  });
+  final String? replay;
   final bool studio;
   final RelayClient client;
   @override
@@ -177,7 +196,11 @@ class ConsoleApp extends StatelessWidget {
         ),
       ),
     ),
-    home: studio ? Studio(client: client) : Home(client: client),
+    home: replay != null
+        ? ReplayView(file: replay!, title: '本地录像', standalone: true)
+        : studio
+        ? Studio(client: client)
+        : Home(client: client),
   );
 }
 
@@ -392,6 +415,28 @@ class _HomeState extends State<Home> {
         onlyIssues = issuesOnly;
       });
 
+  final flowDraft = FlowDraft();
+  Future<void> openFlow() async {
+    final history = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SequenceView(
+          draft: flowDraft,
+          client: widget.client,
+          desktop:
+              (h['desktopApps'] as List? ?? const []).contains('auto') &&
+              h['desktopVideo'] == true,
+          screen: h['desktopRecording'] == true,
+          panel: h['recording'] == true,
+        ),
+      ),
+    );
+    if (mounted && history == true) {
+      go(2);
+      await refresh(force: true);
+    }
+  }
+
   Future<void> compose() async {
     String prompt = '';
     final modes = h['desktopApps'] as List? ?? const [];
@@ -416,7 +461,11 @@ class _HomeState extends State<Home> {
       return null;
     }
 
+    bool multi = false;
     bool record = false;
+    final supportsScreen = h['desktopVideo'] == true;
+    final screenEnabled = h['desktopRecording'] == true;
+    bool screenRecord = screenEnabled;
     bool sending = false;
     String? rejection;
     final id = widget.client.newId();
@@ -427,6 +476,15 @@ class _HomeState extends State<Home> {
           canPop: !sending,
           child: AlertDialog(
             scrollable: true,
+            backgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
+            titleTextStyle: type(
+              20,
+              weight: FontWeight.w700,
+            ).copyWith(fontFamily: 'Microsoft YaHei UI'),
             title: const Text('新建任务', key: ValueKey('composeTitle')),
             content: SizedBox(
               width: 480,
@@ -435,25 +493,12 @@ class _HomeState extends State<Home> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (supported) ...[
-                    SegmentedButton<bool>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(
-                          value: false,
-                          icon: Icon(Icons.chat_bubble_outline),
-                          label: Text('文字问答'),
-                        ),
-                        ButtonSegment(
-                          value: true,
-                          icon: Icon(Icons.desktop_windows_outlined),
-                          label: Text('桌面执行'),
-                        ),
-                      ],
-                      selected: {desktop},
-                      onSelectionChanged: sending
+                    TaskModes(
+                      desktop: desktop,
+                      select: sending
                           ? null
                           : (v) => update(() {
-                              desktop = v.single;
+                              desktop = v;
                               rejection = null;
                             }),
                     ),
@@ -462,23 +507,12 @@ class _HomeState extends State<Home> {
                   if (desktop &&
                       modes.contains('auto') &&
                       modes.contains('msedge')) ...[
-                    DropdownButtonFormField<bool>(
-                      initialValue: automatic,
-                      decoration: const InputDecoration(labelText: '应用范围'),
-                      items: const [
-                        DropdownMenuItem(
-                          value: true,
-                          child: Text('自动选择应用 · 支持跨应用'),
-                        ),
-                        DropdownMenuItem(
-                          value: false,
-                          child: Text('仅 Edge · 可核对窗口文字'),
-                        ),
-                      ],
-                      onChanged: sending
+                    ScopeChoices(
+                      automatic: automatic,
+                      select: sending
                           ? null
-                          : (value) => update(() {
-                              automatic = value ?? true;
+                          : (v) => update(() {
+                              automatic = v;
                               rejection = null;
                             }),
                     ),
@@ -487,8 +521,8 @@ class _HomeState extends State<Home> {
                   Text(
                     desktop
                         ? automatic
-                              ? 'Skydive 会按指令打开或切换应用。请收起敏感窗口并留出键鼠。桌面任务不录像，结束后请自行核对结果。'
-                              : 'Skydive 将操作已打开的 Edge 窗口。请在场核对，收起敏感页面，留出键鼠。遇到登录请接手。桌面任务不录像。'
+                              ? '请收起敏感窗口并留出键鼠，结束后核对操作结果。'
+                              : '请先打开 Edge 并收起敏感页面，遇到登录请接手。'
                         : 'Skydive 将使用前台桌面和在线服务。派发后请暂时留出键鼠，先收起含敏感信息的窗口。',
                     style: type(13, color: muted),
                   ),
@@ -529,11 +563,26 @@ class _HomeState extends State<Home> {
                       contentPadding: EdgeInsets.zero,
                       controlAffinity: ListTileControlAffinity.leading,
                       title: txt(
-                        h['recording'] == true ? '录制任务面板，包含问题和回答' : '全局录像已关闭',
+                        h['recording'] == true ? '录制任务面板，包含问题和回答' : '面板录像已关闭',
                       ),
                       value: record,
                       onChanged: !sending && h['recording'] == true
                           ? (v) => update(() => record = v!)
+                          : null,
+                    ),
+                  if (desktop && supportsScreen)
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: txt(screenEnabled ? '录制本次桌面操作' : '桌面录屏已关闭'),
+                      subtitle: Text(
+                        screenEnabled
+                            ? '包括所有显示器上的窗口和通知，不录音。'
+                            : '可在偏好设置或托盘中开启桌面录屏。',
+                      ),
+                      value: screenRecord,
+                      onChanged: !sending && screenEnabled
+                          ? (v) => update(() => screenRecord = v!)
                           : null,
                     ),
                   if (rejection != null)
@@ -542,6 +591,16 @@ class _HomeState extends State<Home> {
               ),
             ),
             actions: [
+              TextButton.icon(
+                icon: const Icon(Icons.account_tree_outlined, size: 17),
+                label: const Text('多步骤任务'),
+                onPressed: sending
+                    ? null
+                    : () {
+                        multi = true;
+                        Navigator.pop(c);
+                      },
+              ),
               TextButton(
                 onPressed: sending ? null : () => Navigator.pop(c),
                 child: const Text('取消'),
@@ -565,7 +624,10 @@ class _HomeState extends State<Home> {
                                 'expected': expected,
                               'id': id,
                               'prompt': prompt,
-                              if (!desktop && !record) 'record': false,
+                              if (desktop
+                                  ? supportsScreen && !screenRecord
+                                  : !record)
+                                'record': false,
                             },
                           );
                           if (ctx.mounted) Navigator.pop(ctx, true);
@@ -593,6 +655,10 @@ class _HomeState extends State<Home> {
         ),
       ),
     );
+    if (mounted && multi) {
+      await openFlow();
+      return;
+    }
     if (ok == null || !mounted) return;
     go(ok ? 1 : 2);
     if (!ok) search.text = id;
@@ -636,6 +702,19 @@ class _HomeState extends State<Home> {
                             icon: const Icon(Icons.refresh_rounded, size: 20),
                             tooltip: '刷新状态',
                           ),
+                          gap(8),
+                          if (width >= 920)
+                            TextButton.icon(
+                              onPressed: openFlow,
+                              icon: const Icon(Icons.route_outlined, size: 18),
+                              label: const Text('流程画布'),
+                            )
+                          else
+                            IconButton(
+                              onPressed: openFlow,
+                              tooltip: '流程画布',
+                              icon: const Icon(Icons.route_outlined, size: 19),
+                            ),
                           gap(8),
                           if (width >= 570) ...[
                             OutlinedButton.icon(
@@ -1172,7 +1251,7 @@ class _HomeState extends State<Home> {
                   await widget.client.invoke('history');
                 }),
                 icon: const Icon(Icons.play_circle_outline, size: 19),
-                label: const Text('录像与时间线'),
+                label: const Text('网页时间线'),
               ),
             ],
           ),
@@ -1274,16 +1353,26 @@ class _HomeState extends State<Home> {
                           child: txt(duration(r['elapsedMs']), 13, muted),
                         ),
                       if (width > 650) ...[
-                        Icon(
-                          r['video'] != null
-                              ? Icons.play_circle_outline
-                              : Icons.videocam_off_outlined,
-                          size: 18,
-                          color: r['video'] != null
-                              ? indigo
-                              : const Color(0xffbac2d4),
-                        ),
-                        gap(20),
+                        if (validClip(r['video']))
+                          IconButton(
+                            tooltip: '在应用内播放',
+                            icon: const Icon(
+                              Icons.play_circle_outline,
+                              size: 22,
+                              color: indigo,
+                            ),
+                            onPressed: () => openReplay(context, r),
+                          )
+                        else
+                          const SizedBox(
+                            width: 40,
+                            child: Icon(
+                              Icons.videocam_off_outlined,
+                              size: 18,
+                              color: Color(0xffbac2d4),
+                            ),
+                          ),
+                        gap(6),
                       ],
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -1363,7 +1452,7 @@ class _HomeState extends State<Home> {
                   Text(
                     r['state'] == 'verified'
                         ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
-                        : '请在目标应用中核对实际结果。桌面任务不录屏。',
+                        : '请在目标应用中核对实际结果。',
                   ),
                   gap(15),
                 ] else if (answer != null) ...[
@@ -1431,22 +1520,11 @@ class _HomeState extends State<Home> {
               },
               child: const Text('复制回答'),
             ),
-          if (r['video'] is String &&
-              RegExp(r'^[0-9a-f]{32}\.mp4$').hasMatch(r['video']))
+          if (validClip(r['video']))
             TextButton.icon(
-              onPressed: () async {
-                try {
-                  await widget.client.invoke('play ${r['video']}');
-                } catch (_) {
-                  if (c.mounted) {
-                    Navigator.pop(c);
-                    toast('无法打开录像，请检查文件是否仍在，以及本机默认播放器。');
-                    await refresh(force: true);
-                  }
-                }
-              },
+              onPressed: () => openReplay(c, r),
               icon: const Icon(Icons.play_circle_outline, size: 18),
-              label: const Text('播放录像'),
+              label: Text(r['action'] == 'desktop' ? '播放桌面录像' : '播放录像'),
             ),
           FilledButton(
             onPressed: () => Navigator.pop(c),
@@ -1570,6 +1648,22 @@ class _HomeState extends State<Home> {
                     }),
             ),
           ),
+          if (h.containsKey('desktopRecording'))
+            item(
+              Icons.screen_share_outlined,
+              '桌面录屏',
+              '桌面任务执行时录制所有显示器，包含其他窗口和通知。无音频，MP4 仅存本机。单次可在托盘停录。',
+              Switch(
+                value: h['desktopRecording'] == true,
+                onChanged: changing || old
+                    ? null
+                    : (v) => apply(() async {
+                        await widget.client.invoke(
+                          v ? 'desktop-record-on' : 'desktop-record-off',
+                        );
+                      }),
+              ),
+            ),
           item(
             Icons.power_settings_new,
             '登录 Windows 后启动',

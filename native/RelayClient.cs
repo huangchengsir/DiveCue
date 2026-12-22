@@ -127,9 +127,25 @@ internal static class RelayClient {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay");
     static readonly string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     static string StartupCommand(){return "\""+Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SkydiveRelay.exe")+"\" --start";}
+    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
+    static extern bool WTSQuerySessionInformationW(IntPtr server, uint session, int info, out IntPtr data, out int bytes);
+    [System.Runtime.InteropServices.DllImport("wtsapi32.dll", ExactSpelling=true)]
+    static extern void WTSFreeMemory(IntPtr data);
+    // A disconnected RDP session can still have a running Skydive process.
+    // Report only a positive disconnect. A failed query is not proof of one.
+    static bool SessionDisconnected(){
+        const int WTSConnectState=8, WTSDisconnected=4;
+        IntPtr data;
+        int bytes;
+        if(!WTSQuerySessionInformationW(IntPtr.Zero,uint.MaxValue,WTSConnectState,out data,out bytes))return false;
+        try{return bytes>=4 && data!=IntPtr.Zero && System.Runtime.InteropServices.Marshal.ReadInt32(data)==WTSDisconnected;}
+        finally{WTSFreeMemory(data);}
+    }
     static void LocalStatus(Dictionary<string,object> data){
+        data["sessionDisconnected"]=SessionDisconnected();
         var dir=AppDomain.CurrentDomain.BaseDirectory;
         data["recording"]=!File.Exists(Path.Combine(Root,"recording.off"));
+        data["desktopRecording"]=File.Exists(Path.Combine(Root,"desktop-recording.on"));
         data["encoder"]=File.Exists(Path.Combine(dir,"PanelEncoder.exe"));
         data["remote"]=SystemInformation.TerminalServerSession;
         data["autostart"]=Object.Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"SkydiveRelay",""),StartupCommand());
@@ -157,6 +173,12 @@ internal static class RelayClient {
                     if(args[0]=="autostart-on")run.SetValue("SkydiveRelay",StartupCommand());
                     else if(Object.Equals(run.GetValue("SkydiveRelay"),StartupCommand()))run.DeleteValue("SkydiveRelay",false);
                 }
+                Console.WriteLine("{}");return 0;
+            }
+            if(args.Length==1 && (args[0]=="desktop-record-on"||args[0]=="desktop-record-off")){
+                Directory.CreateDirectory(Root);
+                var flag=Path.Combine(Root,"desktop-recording.on");
+                if(args[0]=="desktop-record-on")File.WriteAllText(flag,"on");else File.Delete(flag);
                 Console.WriteLine("{}");return 0;
             }
             if(args.Length==1 && (args[0]=="record-on"||args[0]=="record-off")){

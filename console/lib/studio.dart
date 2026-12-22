@@ -623,17 +623,11 @@ class _StudioState extends State<Studio> {
     List<String> options,
     String label,
     ValueChanged<String> select,
-  ) => DropdownButtonFormField<String>(
-    key: ValueKey((current, options.join('|'))),
-    initialValue: options.contains(current) ? current : null,
-    decoration: fieldStyle(label)
-        .copyWith(contentPadding: const EdgeInsets.fromLTRB(14, 6, 14, 7)),
-    style: Theme.of(context).textTheme.bodyMedium!.merge(type(14)),
-    isExpanded: true,
-    items: [
-      for (final v in options) DropdownMenuItem(value: v, child: txt(v, 13)),
-    ],
-    onChanged: busy ? null : (v) => select(v!),
+  ) => StudioChoice(
+    current: current,
+    options: options,
+    label: label,
+    select: busy ? null : select,
   );
   // A zero-duration AnimatedSize can request layout during its own layout.
   Widget resize({
@@ -936,15 +930,13 @@ class _StudioState extends State<Studio> {
                     title(
                       Icons.bookmarks_outlined,
                       '本机工具',
-                      end: PopupMenuButton<String>(
-                        tooltip: '选择已保存查询',
-                        enabled: !busy && names.isNotEmpty,
-                        onSelected: load,
-                        itemBuilder: (_) => [
-                          for (final v in names)
-                            PopupMenuItem(value: v, child: Text(v)),
-                        ],
-                        child: Row(
+                      end: StudioChoice(
+                        label: '选择已保存查询',
+                        menuWidth: 230,
+                        current: loaded,
+                        options: names,
+                        select: busy ? null : load,
+                        trigger: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             SizedBox(
@@ -1392,23 +1384,27 @@ class _StudioState extends State<Studio> {
                 hint: '输入参数',
                 invalidate: false,
                 suffix: i > 0
-                    ? PopupMenuButton<String>(
-                        tooltip: '引用前序结果',
-                        icon: const Icon(
-                          Icons.data_object_rounded,
-                          color: indigo,
-                          size: 19,
-                        ),
-                        enabled: !busy,
-                        onSelected: (v) =>
-                            setState(() => s.value.text = '\$$v'),
-                        itemBuilder: (_) => [
-                          for (final p in steps.take(i))
-                            PopupMenuItem(
-                              value: p.name.text.trim(),
-                              child: Text('引用  ${p.name.text}'),
-                            ),
+                    ? StudioChoice(
+                        label: '引用前序结果',
+                        menuWidth: 228,
+                        prefix: '引用  ',
+                        current: s.value.text.startsWith(r'$')
+                            ? s.value.text.substring(1)
+                            : '',
+                        options: [
+                          for (final p in steps.take(i)) p.name.text.trim(),
                         ],
+                        select: busy
+                            ? null
+                            : (v) => setState(() => s.value.text = r'$' + v),
+                        trigger: const SizedBox(
+                          width: 42,
+                          child: Icon(
+                            Icons.data_object_rounded,
+                            color: indigo,
+                            size: 19,
+                          ),
+                        ),
                       )
                     : null,
               ),

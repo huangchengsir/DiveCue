@@ -44,6 +44,7 @@ internal sealed class RelayTray : IDisposable {
             ready=phase=="ready"||phase=="paused";
             paused=phase=="paused";draining=phase=="draining"||phase=="stopped";
             recording.Checked=Recording;
+            desktopRecording.Checked=DesktopRecording;
             string detection=Convert.ToString(h["skydiveStatus"]);
             bool blocked=detection!="running";
             toggle.Enabled=ready&&!blocked&&(!paused||Object.Equals(h["canResume"],true));
@@ -67,6 +68,22 @@ internal sealed class RelayTray : IDisposable {
     internal static readonly string History=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SkydiveRelay","history");
     static readonly string Disabled=Path.Combine(Path.GetDirectoryName(History),"recording.off");
     internal bool Recording {get{return !File.Exists(Disabled);}}
+    static readonly string DesktopFlag=Path.Combine(Path.GetDirectoryName(History),"desktop-recording.on");
+    internal bool DesktopRecording {get{return File.Exists(DesktopFlag);}}
+    readonly ToolStripMenuItem desktopRecording=new ToolStripMenuItem("录制桌面任务（所有屏幕，含通知）"){CheckOnClick=true};
+    readonly ToolStripMenuItem stopVideo=new ToolStripMenuItem("停止本次录屏"){Enabled=false};
+    PanelRecorder activeScreen;
+    internal void SetScreen(PanelRecorder movie){
+        activeScreen=movie;
+        Status(movie==null?"正在保存录像":"桌面执行");
+        if(movie!=null&&movie.Capturing)
+            icon.ShowBalloonTip(3500,"DiveCue 正在录屏","录制所有屏幕，不录音。可在托盘停止本次录屏。",ToolTipIcon.Info);
+    }
+    void StopDesktop(){
+        if(activeScreen==null||!activeScreen.Capturing)return;
+        activeScreen.StopFrames(false);
+        Status("已停止录屏 · 任务继续执行");
+    }
     readonly ToolStripMenuItem recording=new ToolStripMenuItem("录制任务面板（含正文）"){CheckOnClick=true};
     internal RelayTray(string config,Action<string> send) {
         emit=send;
@@ -110,10 +127,21 @@ internal sealed class RelayTray : IDisposable {
             try{
                 if(recording.Checked)File.Delete(disabled);else File.WriteAllText(disabled,"off");
                 recording.Checked=Recording;
-                Status(Recording?"后续任务将录制面板":"后续任务仅保留记录");
+                Status(Recording?"后续任务将录制面板":"已关闭面板录像");
             }catch(Exception){recording.Checked=Recording;Status("无法保存录像设置");}
         };
         menu.Items.Add(recording);
+        desktopRecording.Checked=DesktopRecording;
+        desktopRecording.Click+=(s,e)=>{
+            try{
+                if(desktopRecording.Checked)File.WriteAllText(DesktopFlag,"on");
+                else{File.Delete(DesktopFlag);StopDesktop();}
+                Status(DesktopRecording?"后续桌面任务将录屏":"已关闭桌面录屏");
+            }catch(Exception){desktopRecording.Checked=DesktopRecording;Status("无法保存录屏设置");}
+        };
+        menu.Items.Add(desktopRecording);
+        stopVideo.Click+=(s,e)=>StopDesktop();
+        menu.Items.Add(stopVideo);
         menu.Items.Add("执行记录与回放",null,(s,e)=>{
             try{
                 Directory.CreateDirectory(History);
@@ -139,6 +167,8 @@ internal sealed class RelayTray : IDisposable {
     internal void Ready(){ReportSkydive();if(!draining)Refresh();}
     internal void Status(string message){
         if(draining)message="正在退出";
+        stopVideo.Enabled=activeScreen!=null&&activeScreen.Capturing;
+        if(stopVideo.Enabled)message="● 正在录屏 · "+message;
         toggle.Text=paused?"恢复派发":"暂停派发";
         state.Text=message;
         icon.Text="DiveCue · "+message.Substring(0,Math.Min(40,message.Length));
@@ -153,9 +183,9 @@ internal sealed class RelayTray : IDisposable {
         if(!ok)paused=true;
         Status(!ok?"已暂停 · "+detail:paused?"已暂停":"已完成第 "+round+" 条，等待任务");
         if(clip=="failed"){
-            Status(ok?(paused?"已暂停 · 录像保存失败":"任务已核验 · 录像保存失败"):"已暂停 · 未核验且录像失败");
+            Status(ok?(paused?"已暂停 · 录像保存失败":detail=="finished_unverified"?"待核对 · 录像保存失败":"任务已核验 · 录像保存失败"):"已暂停 · 未核验且录像失败");
             icon.ShowBalloonTip(5000,"录像未保存",ok?"任务已完成。请检查磁盘空间和视频编码器。":"任务未核验，录像未保存。请先检查 Skydive。",ToolTipIcon.Warning);
-          }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对 Edge 页面。",ToolTipIcon.Info);
+          }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对目标应用。",ToolTipIcon.Info);
           else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
         else if(!ok)icon.ShowBalloonTip(4000,"DiveCue","任务未核验，已暂停。请检查 Skydive 后从托盘恢复。",ToolTipIcon.Warning);
     }

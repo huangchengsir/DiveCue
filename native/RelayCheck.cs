@@ -14,6 +14,8 @@ namespace SkydiveBridge {
 internal static class RelayCheck {
     static bool resident=false;
     static int Pid=Process.GetCurrentProcess().Id;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int processId);
     static bool Admin() {
         return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     }
@@ -22,6 +24,13 @@ internal static class RelayCheck {
     static string Verified(string code) { return "Verified "+code; }
     static Result ExecuteOnce(Job job,WaitHandle cancel) {
         var result=Bridge.Execute(job,cancel);
+        // The overlay may collapse again while focus settles. Retry once only
+        // when nothing was written or submitted and there is no pending draft.
+        if(result.state=="collapsed" && !result.attempted && !result.submitted &&
+           !result.working_observed && !cancel.WaitOne(650)){
+            var view=Bridge.Execute(null,cancel);
+            if(view.state=="ready" || view.state=="collapsed")return Bridge.Execute(job,cancel);
+        }
         // Expanding a collapsed composer can briefly show a saved draft.
         // Wait read-only. Never clear it, and never replay a possible send.
         if(result.attempted || result.submitted || result.working_observed ||
@@ -354,26 +363,47 @@ internal static class RelayCheck {
                                     line=Console.ReadLine();
                                 }
                                 if(line==null || line=="end"){writer.WriteLine("end");break;}
+                                bool noVideo=line.StartsWith("NO_VIDEO ",StringComparison.Ordinal);
+                                if(noVideo)line=line.Substring(9);
                                 if(resident && DesktopLine(line)){
                                     var edge=DesktopJob(line);
+                                    PanelRecorder desktopMovie=null;
+                                    string desktopClip="off",result;
                                     form.Invoke(new Action(()=>{
                                         form.Hide();
                                         tray.Status(edge.App=="auto"?"桌面执行 · 自动选择应用":"桌面执行 · Microsoft Edge");
+                                        if(PanelRecorder.ShouldRecordDesktop(tray.DesktopRecording,noVideo,edge.Probe,edge.Recover)){
+                                            desktopClip="failed";
+                                            try{
+                                                desktopMovie=new PanelRecorder(null,RelayTray.History,PanelRecorder.DesktopBounds,()=>tray.DesktopRecording);
+                                                tray.SetScreen(desktopMovie);
+                                            }catch(Exception){tray.Status("录屏不可用，继续执行");}
+                                        }
                                     }));
-                                    writer.WriteLine(line);
-                                    var result=reader.ReadLine();
+                                    try{
+                                        writer.WriteLine(line);
+                                        result=reader.ReadLine();
+                                    }finally{
+                                        try{
+                                            if(desktopMovie!=null)form.Invoke(new Action(()=>{
+                                                desktopMovie.StopFrames(false);
+                                                tray.SetScreen(null);
+                                            }));
+                                        }finally{
+                                            if(desktopMovie!=null && desktopMovie.Finish())desktopClip=desktopMovie.Name;
+                                            Emit("VIDEO "+i+" "+desktopClip);
+                                        }
+                                    }
                                     if(result==null)throw new IOException();
                                     var fields=result.Split(' ');
                                     if(fields.Length!=10 || fields[1]!=i.ToString() || fields[2]!=proc.Id.ToString())throw new IOException();
                                     bool review=edge.Expected=="" && fields[3]=="finished_unverified" &&
                                         result.EndsWith(" True True True False False",StringComparison.Ordinal);
                                     bool matched=fields[0]=="PASS" && fields[3]==(edge.Probe?"draft_cleaned":edge.Recover?"draft_recovered":"verified");
-                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],"off")));
+                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],desktopClip)));
                                     Emit(result);
                                     continue;
                                 }
-                                bool noVideo=line.StartsWith("NO_VIDEO ",StringComparison.Ordinal);
-                                if(noVideo)line=line.Substring(9);
                                 string text=null,context=null;
                                 if(line.StartsWith("context ")){
                                     var contextParts=line.Split(' ');
@@ -434,6 +464,11 @@ internal static class RelayCheck {
                                     rec.Text=shouldRecord?"●  REC":"";
                                     rec.Left=asking?710:420;
                                     field.Focus();
+                                    // Only the child verified through the session pipe may
+                                    // receive this handoff. Windows may deny it. The worker
+                                    // still checks the foreground and exact editor before Enter.
+                                    if(resident && !proc.HasExited && Desktop.GetForegroundWindow()==form.Handle)
+                                        AllowSetForegroundWindow(proc.Id);
                                     if(shouldRecord){
                                         clip="failed";
                                         try{movie=new PanelRecorder(box,RelayTray.History);}

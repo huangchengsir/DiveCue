@@ -107,7 +107,7 @@ void main() {
       }
 
       await tap(find.byTooltip('选择已保存查询'));
-      await tap(find.text('orders').last);
+      await tap(find.widgetWithText(MenuItemButton, 'orders'));
       expect(find.text('已使用本机加密请求头'), findsOneWidget);
       await tap(find.text('发送'));
       expect(find.text('HTTP 200'), findsOneWidget);

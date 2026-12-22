@@ -57,6 +57,9 @@ void main() {
     final mock = Mock();
     mock.data.addAll({
       'state': 'ready',
+      'desktopApps': ['auto', 'msedge'],
+      'desktopRecording': true,
+      'desktopVideo': true,
       'failure': null,
       'history': 'ready',
       'queued': 0,
@@ -159,6 +162,22 @@ void main() {
 
     await frames(30, hold: 10);
     await shot(null);
+    await tester.tap(find.text('新建任务'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('桌面执行'));
+    await shot('compose.png');
+    await tester.tap(find.text('仅 Edge'));
+    await shot('edge.png');
+    await tester.tap(find.text('多步骤任务'));
+    await tester.pumpAndSettle();
+    await shot('sequence.png');
+    await tester.tap(find.text('本地预演'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('预演路径'));
+    await tester.pumpAndSettle();
+    await shot('sequence-preview.png');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.history_rounded).first);
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilterChip, '有录像'));
@@ -204,7 +223,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('选择已保存查询'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('orders').last);
+    await tester.tap(find.widgetWithText(MenuItemButton, 'orders'));
     await tester.pumpAndSettle();
     await frames(1, hold: 16);
     await tester.tap(find.text('发送'));
@@ -216,10 +235,11 @@ void main() {
     await tester.tap(find.text('添加查询步骤'));
     await frames(15, hold: 13);
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+    await tester.tap(find.widgetWithText(StudioChoice, '选择查询').last);
     await frames(10, hold: 5);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('shipping').last);
+    await shot('menu.png');
+    await tester.tap(find.widgetWithText(MenuItemButton, 'shipping'));
     await frames(11, hold: 7);
     await tester.pumpAndSettle();
     await tester.enterText(
