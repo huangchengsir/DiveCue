@@ -58,6 +58,7 @@ void main() {
     mock.data.addAll({
       'state': 'ready',
       'library': true,
+      'items': [],
       'desktopApps': ['auto', 'msedge'],
       'desktopRecording': true,
       'desktopVideo': true,
@@ -169,7 +170,9 @@ void main() {
     await shot('compose.png');
     await tester.tap(find.text('仅 Edge'));
     await shot('edge.png');
-    await tester.tap(find.text('多步骤任务'));
+    await tester.tap(find.text('流程任务'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('使用示例流程'));
     await tester.pumpAndSettle();
     await shot('sequence.png');
     await tester.tap(find.text('本地预演'));

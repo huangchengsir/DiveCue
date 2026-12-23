@@ -166,7 +166,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     sendJob(job,'context '+job.line.split(' ')[1]+' '+Buffer.from(outcome.data).toString('base64'));
   }
   const dispatch=()=>{
-    if(active || stopped || draining || paused || !queue.length || !workerPid || presence())return;
+    if(active || stopped || draining || !queue.length || (paused && queue[0].probe!=='recover') || !workerPid || presence())return;
     active=queue.shift();
     if((active.result.tool && revision(active.result.tool)!==active.version) ||
        active.steps?.some((s,i)=>revision(s.tool)!==active.versions[i])){
@@ -242,7 +242,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
           ...(caller?{workerPidMatch:Number(id)===workerPid}:{})};
         return;
       }
-      const m=/^DELIVERY \d+ \d+ (\d{1,7}) (?:(written|sent|working|manual_wait|manual_observed|invoke|legacy)|(enter_vk|enter_scan|button_key_vk) ([012]) (\d{1,10}))$/.exec(msg);
+      const m=/^DELIVERY \d+ \d+ (\d{1,7}) (?:(written|sent|working|manual_wait|manual_observed|draft_removed|invoke|legacy)|(enter_vk|enter_scan|button_key_vk) ([012]) (\d{1,10}))$/.exec(msg);
       if(!m)return;
       const trace=active.result.delivery??=[];
       if(trace.length<8)trace.push({ms:Number(m[1]),stage:m[2]??m[3],...(m[3]?{inserted:Number(m[4]),win32:Number(m[5])}:{})});
@@ -296,6 +296,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
          [attempted,submitted,working,stop].every(v=>v==='False') && verified==='True'){
         Object.assign(r,{state:'verified',bridgeState:reason,source:active.probe==='notepad'?'notepad':'composer',verified:true,
           workerPid,elapsedMs:Number(elapsed),attempted:false,submitted:false,working:false,stopSent:false,recording:'off'});
+        if(active.probe==='recover' && failure==='draft_present')failure=undefined;
         notify(r);active=null;
         if(draining)return abort('tray_exit');
         return dispatch();
@@ -398,7 +399,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       const supplied=Buffer.from(req.headers['x-relay-control']??'');
       if(supplied.length!==controlKey.length||!timingSafeEqual(supplied,Buffer.from(controlKey)))return reply(403);
       if(req.method==='GET' && req.url==='/dashboard'){
-        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,taskVideo:true,manualEnter:true,inputProbe:true,queue:queue.map(j=>j.result),current:active?.result,
+        return reply(200,{...health(),library:!!library,desktopApps:['auto','msedge'],desktopVideo:true,taskVideo:true,manualEnter:true,inputProbe:true,draftRecovery:true,queue:queue.map(j=>j.result),current:active?.result,
           rows:record?.snapshot?.()??[]});
       }
       if(req.method!=='POST'||(!edge&&!plans&&req.url!=='/control'))return reply(405);
@@ -462,7 +463,9 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
     if(stopped||!workerPid)return reply(503,{error:'unavailable'});
     if(storageError)return reply(503,{error:'history_write_failed'});
     const issue=presence();
-    if(issue||paused)return reply(503,{error:issue??'paused'});
+    // The control-only recovery verb compares existing text and never submits.
+    const recovery=edge && !steps && !graph && o.probe==='recover';
+    if(issue||(paused&&!recovery))return reply(503,{error:issue??'paused'});
     // Never let delayed work take over a browser after its context changes.
     if((edge&&(active||queue.length))||active?.result.action==='desktop')return reply(409,{error:'desktop_busy'});
     if(queue.length>=24)return reply(429,{error:'queue_full'});

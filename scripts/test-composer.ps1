@@ -27,6 +27,11 @@ Test-ComposerRule SelectSend @($true,$true,$false,$false,$true,950L) 'space'
 Test-ComposerRule SelectSend @($true,$true,$false,$false,$false,950L) 'button_not_invokable'
 Test-ComposerRule SelectSend @($false,$false,$false,$true,$false,950L) 'enter'
 Test-ComposerRule SelectSend @($false,$false,$false,$false,$false,950L) 'send_not_available'
+Test-ComposerRule CanUndoDraft @($true,$false,$false,0) $true
+Test-ComposerRule CanUndoDraft @($false,$false,$false,-1) $true
+foreach($count in -1,1,2){ Test-ComposerRule CanUndoDraft @($true,$false,$false,$count) $false }
+Test-ComposerRule CanUndoDraft @($true,$true,$false,0) $false
+Test-ComposerRule CanUndoDraft @($true,$false,$true,0) $false
 $type=$type.Assembly.GetType('SkydiveBridge.Desktop',$true)
 foreach($err in 0,87,170,1237){
     Test-ComposerRule CanRetryEnter @([uint32]0,$err) $true

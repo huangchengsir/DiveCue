@@ -56,10 +56,17 @@ function validGraph(nodes){
   return true;
 }
 const graph=z.array(node).min(1).max(24).refine(validGraph);
+const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const unique=items=>new Set(items).size===items.length;
+const schedule=z.strictObject({
+  days:z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(unique),
+  times:z.array(clock).min(1).max(24).refine(unique)
+});
 const definition=z.strictObject({
-  name:text(60),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+  name:text(60),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:clock.optional(),schedule:schedule.optional(),
   prompt:text(700).optional(),app:z.enum(['auto','msedge']).optional(),expected:text(160).optional(),nodes:graph.optional()
 }).refine(d=>!d.recordMode || d.record)
+  .refine(d=>!d.daily||!d.schedule)
   .refine(d=>d.nodes?!d.prompt&&!d.app&&!d.expected:!!d.prompt&&!!d.app&&(!d.expected||d.app==='msedge'));
 const command=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('save'),id:id.optional(),version:key.optional(),task:definition}),
@@ -68,13 +75,25 @@ const command=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('list')}),
 ]);
 export const trigger=z.strictObject({id});
-export function nextTime(daily,now){
-  if(!daily)return null;
-  const [hour,minute]=daily.split(':').map(Number);
+export function nextTime(rule,now){
+  if(!rule)return null;
+  const {days,times}=typeof rule==='string'?{days:null,times:[rule]}:rule;
+  const slots=[...times].sort().map(time=>time.split(':').map(Number));
   const d=new Date(now);
-  d.setHours(hour,minute,0,0);
-  if(+d<=now)d.setDate(d.getDate()+1);
-  return +d;
+  // Local calendar days, not 24h offsets. Skip a missing DST hour and
+  // schedule only the first occurrence of a repeated wall-clock minute.
+  for(let offset=0;offset<=14;offset++){
+    for(const [hour,minute] of slots){
+      const at=new Date(d.getFullYear(),d.getMonth(),d.getDate()+offset,hour,minute);
+      if(+at>now && (!days||days.includes(at.getDay()||7)) &&
+          at.getHours()===hour && at.getMinutes()===minute)return +at;
+    }
+  }
+  return null;
+}
+function timing(row){
+  const parsed=definition.safeParse(JSON.parse(row.body));
+  return parsed.success?(parsed.data.schedule??parsed.data.daily):null;
 }
 export async function resolveGraph(nodes,versions,query,progress,allowed){
   const values=new Map();
@@ -163,18 +182,18 @@ export function openLibrary(file,{revision,launch,now=Date.now}){
     }
     const planId=k??randomBytes(12).toString('hex');
     db.prepare('INSERT INTO plans(id,version,body,versions,due,updated) VALUES(?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=version+1,body=excluded.body,versions=excluded.versions,due=excluded.due,updated=excluded.updated')
-      .run(planId,JSON.stringify(task),JSON.stringify(versions),nextTime(task.daily,now()),now());
+      .run(planId,JSON.stringify(task),JSON.stringify(versions),nextTime(task.schedule??task.daily,now()),now());
     return {code:200,data:summary(get(planId))};
   }
   function tick(){
     const current=now();
     for(const row of db.prepare('SELECT * FROM plans WHERE due<=? ORDER BY due').all(current)){
-      const daily=JSON.parse(row.body).daily;
+      const rule=timing(row);
       // Claim the slot before any input. Never replay a missed desktop action.
-      const due=nextTime(daily,current);
+      const due=nextTime(rule,current);
       if(!db.prepare('UPDATE plans SET due=? WHERE id=? AND due=?').run(due,row.id,row.due).changes)continue;
       if(['queued','running'].includes(row.lastState))continue;
-      if(current-row.due>=60000||new Date(current).getHours()!==Number(daily.slice(0,2))){
+      if(current-row.due>=60000||nextTime(rule,row.due-1)!==row.due){
         db.prepare("UPDATE plans SET lastId=NULL,lastState='missed',lastAt=? WHERE id=?").run(current,row.id);
       }else{
         const result=run(row,'timer');
@@ -184,7 +203,7 @@ export function openLibrary(file,{revision,launch,now=Date.now}){
   }
   // A stale timer from a previous session must not fire on startup.
   for(const row of db.prepare('SELECT * FROM plans WHERE due<=?').all(now())){
-    db.prepare("UPDATE plans SET due=?,lastState='missed',lastId=NULL,lastAt=? WHERE id=?").run(nextTime(JSON.parse(row.body).daily,now()),now(),row.id);
+    db.prepare("UPDATE plans SET due=?,lastState='missed',lastId=NULL,lastAt=? WHERE id=?").run(nextTime(timing(row),now()),now(),row.id);
   }
   const timer=setInterval(()=>{try{tick()}catch{console.error('Task schedule unavailable')}},5000).unref();
   return {handle,tick,complete,close(){clearInterval(timer);db.close()}};

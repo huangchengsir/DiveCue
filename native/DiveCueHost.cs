@@ -203,6 +203,7 @@ internal static class DiveCueHost {
                                     var edge=DesktopJob(line);
                                     PanelRecorder desktopMovie=null;
                                     string desktopClip="off",result;
+                                    bool removed=false;
                                     form.Invoke(new Action(()=>{
                                         tray.Status(edge.Notepad?"等待空白记事本":edge.App=="auto"?"桌面执行 · 自动选择应用":"桌面执行 · Microsoft Edge");
                                         bool defaultOn=tray.DesktopRecording;
@@ -221,8 +222,9 @@ internal static class DiveCueHost {
                                         string trace="DELIVERY "+i+" "+proc.Id+" ";
                                         while((edge.ManualEnter && result==prefix+"manual_wait") || result==prefix+"sent" || result==prefix+"working" ||
                                             (result!=null && result.StartsWith(trace,StringComparison.Ordinal) &&
-                                             Regex.IsMatch(result.Substring(trace.Length),@"\A\d{1,7} (?:written|sent|working|manual_wait|manual_observed|invoke|legacy|(?:worker|skydive|sender|notepad) \d{1,10} (?:-1|\d{1,6}) (?:-1|[01]) (?:-1|[01])|(?:enter_vk|enter_scan|button_key_vk) [012] \d{1,10})\z"))){
+                                             Regex.IsMatch(result.Substring(trace.Length),@"\A\d{1,7} (?:written|sent|working|manual_wait|manual_observed|draft_removed|invoke|legacy|(?:worker|skydive|sender|notepad) \d{1,10} (?:-1|\d{1,6}) (?:-1|[01]) (?:-1|[01])|(?:enter_vk|enter_scan|button_key_vk) [012] \d{1,10})\z"))){
                                             if(result==prefix+"manual_wait")form.BeginInvoke(new Action(tray.ManualWait));
+                                            if(result.EndsWith(" draft_removed",StringComparison.Ordinal))removed=true;
                                             Emit(result);
                                             result=reader.ReadLine();
                                         }
@@ -243,7 +245,7 @@ internal static class DiveCueHost {
                                     bool review=edge.Expected=="" && fields[3]=="finished_unverified" &&
                                         result.EndsWith(" True True True False False",StringComparison.Ordinal);
                                     bool matched=fields[0]=="PASS" && fields[3]==(edge.Notepad?"notepad_verified":edge.Probe?"draft_cleaned":edge.Recover?"draft_recovered":"verified");
-                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],desktopClip,edge.Notepad)));
+                                    form.Invoke(new Action(()=>tray.Complete(i,review||matched,fields[3],desktopClip,edge.Notepad,removed)));
                                     Emit(result);
                                     continue;
                                 }

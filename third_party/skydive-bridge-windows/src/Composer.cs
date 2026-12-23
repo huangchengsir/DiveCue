@@ -272,11 +272,16 @@ namespace SkydiveBridge
         {
             return !v.SavedDraft && EditorMatches(v,message,edge);
         }
+        internal static bool CanUndoDraft(bool attempted,bool submitted,bool working,int inserted)
+        {
+            return !submitted && !working && (!attempted || inserted==0);
+        }
+
         // The only ownership proof is a successful write to this empty editor
         // during this call. Never clear pre-existing text, even when identical.
-        void UndoOwnDraft(IUIAutomationElement editor, string message, Result report,bool edge)
+        void UndoOwnDraft(IUIAutomationElement editor, string message, Result report,bool edge,int inserted)
         {
-            if(report.attempted || report.submitted || report.working_observed)return;
+            if(!CanUndoDraft(report.attempted,report.submitted,report.working_observed,inserted))return;
             try {
                 Desktop.Verify(pid);
                 for(int i=0;i<2;i++){
@@ -285,9 +290,17 @@ namespace SkydiveBridge
                     if(v.Editor==null || ui.CompareElements(v.Editor,editor)==0 ||
                        v.Editor.CurrentHasKeyboardFocus==0 || Desktop.GetForegroundWindow()!=window ||
                        !Exact(v,message,edge))return;
-                    if(i==1){
-                        var value=v.Value();
-                        if(edge?SameRichText(value.CurrentValue,message):value.CurrentValue==message)value.SetValue("");
+                    var value=v.Value();
+                    if(!(edge?SameRichText(value.CurrentValue,message):value.CurrentValue==message))return;
+                    if(i==1)value.SetValue("");
+                }
+                for(int i=0;i<6;i++){
+                    Thread.Sleep(100);
+                    var current=Read();
+                    if(current.State()=="ready" && current.Editor!=null &&
+                       ui.CompareElements(current.Editor,editor)!=0 && current.Value().CurrentValue==""){
+                        report.Trace("draft_removed");
+                        return;
                     }
                 }
             }catch(Exception){ /* Preserve the original failure if cleanup is unsafe. */ }
@@ -436,10 +449,10 @@ namespace SkydiveBridge
                     throw new BridgeError("draft_changed");
                 var value=v.Value();
                 string raw=value.CurrentValue;
-                if(!EditorMatches(v,instruction,true))throw new BridgeError("draft_mismatch");
+                if(!SameRichText(raw,instruction))throw new BridgeError("draft_mismatch");
                 if(i==1){
                     Desktop.Verify(pid);
-                    if(value.CurrentValue!=raw || !EditorMatches(v,instruction,true))throw new BridgeError("draft_changed");
+                    if(value.CurrentValue!=raw || v.Editor.CurrentHasKeyboardFocus==0 || Desktop.GetForegroundWindow()!=window)throw new BridgeError("draft_changed");
                     value.SetValue("");
                 }
             }
@@ -514,7 +527,11 @@ namespace SkydiveBridge
                 }
                 SendWritten(editor,message,cancel,report,edge);
             }
-            catch { UndoOwnDraft(editor,message,report,edge); throw; }
+            catch(Exception error) {
+                var input=error as Desktop.InputFailure;
+                UndoOwnDraft(editor,message,report,edge,input==null?-1:(int)input.Inserted);
+                throw;
+            }
         }
 
         void SendWritten(IUIAutomationElement editor,string message,WaitHandle cancel,Result report,bool edge)

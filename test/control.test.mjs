@@ -630,3 +630,56 @@ test('daily schedule survives reopen, claims only once, skips missed slots',asyn
  current+=86400000+120000;db.tick();assert.equal(runs,1);
  assert.equal(db.handle({op:'list'}).data.items[0].lastState,'missed');
 });
+
+test('paused relay permits only exact draft recovery and stays paused',async t=>{
+ const {req,emit,lines}=await setup(t);
+ const job={id:'zero',action:'desktop',app:'auto',prompt:'test'};
+ await req('/desktop',job,202);
+ emit('DELIVERY 1 222 120 enter_vk 0 0');
+ emit('DELIVERY 1 222 660 enter_scan 0 0');
+ emit('DELIVERY 1 222 900 draft_removed');
+ emit('FAIL 1 222 enter_failed_0_0_scan 950 True False False False False');
+ const failed=await req('/tasks/zero');
+ assert.equal(failed.delivery.at(-1).stage,'draft_removed');
+ assert.equal(failed.submitted,false);
+ const clean={...job,id:'clean',probe:'recover'};
+ await req('/desktop',clean,403,false);
+ await req('/desktop',{...clean,probe:'draft'},400);
+ await req('/desktop',clean,202);
+ assert.equal(lines[1],'desktop '+Buffer.from(job.prompt).toString('base64')+' recover');
+ emit('PASS 2 222 draft_recovered 400 False False False True False');
+ assert.equal((await req('/health')).state,'paused');
+ await req('/desktop',{...job,id:'next'},503);
+ assert.equal(lines.length,2);
+});
+test('weekly canvas plan runs each time once, skips weekends and survives restart',async t=>{
+ const {openLibrary}=await import('../relay/library.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'weekly-'));
+ const at=(day,h,m=0)=>+new Date(2026,11,day,h,m);
+ let current=at(18,8),db;
+ const runs=[];
+ const open=()=>openLibrary(join(dir,'test.db'),{now:()=>current,launch:(task,v,channel,id)=>{
+   runs.push({id,channel});return {code:202};
+ }});
+ db=open();
+ t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true,maxRetries:4})});
+ const task={name:'flow',nodes:[{kind:'desktop',name:'A',prompt:'test',id:1}],external:true,record:false};
+ const save=(schedule,extra={})=>db.handle({op:'save',task:{...task,schedule,...extra}});
+ const days=[1,2,3,4,5],times=['17:30','09:00'];
+ for(const bad of [{days:[],times},{days:[0],times},{days:[1,1],times},{days,times:['24:00']},
+    {days,times:[]},{days,times:['01:00','01:00']}])assert.equal(save(bad).code,400);
+ assert.equal(save({days,times},{daily:'05:00'}).code,400);
+ const saved=save({days,times}).data;
+ assert.equal(saved.due,at(18,9));
+ const row=()=>db.handle({op:'list'}).data.items[0];
+ current=at(18,9);db.tick();db.tick();
+ assert.equal(runs.length,1);assert.equal(row().due,at(18,17,30));
+ db.complete({...runs[0],state:'verified'});db.close();db=open();
+ current=at(18,17,30);db.tick();db.tick();
+ assert.equal(runs.length,2);assert.equal(row().due,at(21,9));
+ db.complete({...runs[1],state:'verified'});
+ current=at(21,9,2);db.tick();assert.equal(row().lastState,'missed');
+ assert.equal(row().due,at(21,17,30));
+ db.handle({id:saved.id},true);
+ assert.deepEqual(runs.map(r=>r.channel),['timer','timer','external']);
+});

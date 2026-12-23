@@ -31,20 +31,19 @@ class PlanOptions {
   PlanOptions([RowData? row]) {
     final task = row?['task'];
     name = task?['name'] ?? '';
-    daily = task?['daily'] != null;
-    time = task?['daily'] ?? '09:00';
+    schedule = PlanSchedule(task);
     external = task?['external'] == true;
   }
-  late String name, time;
-  late bool daily, external;
-  bool get valid =>
-      !daily || RegExp(r'^([01]\d|2[0-3]):[0-5]\d$').hasMatch(time);
+  late String name;
+  late bool external;
+  late final PlanSchedule schedule;
+  bool get valid => schedule.valid;
   RowData data(String fallback) => {
     'name': name.trim().isEmpty
         ? String.fromCharCodes(fallback.runes.take(28))
         : name.trim(),
     'external': external,
-    if (daily) 'daily': time,
+    ...schedule.data,
   };
   Widget fields(VoidCallback changed, bool busy) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -64,32 +63,8 @@ class PlanOptions {
         ),
       ),
       gap(8),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        dense: true,
-        title: txt('每天定时运行'),
-        subtitle: const Text('使用本机时间，需要托盘在线、桌面解锁。错过不补跑。'),
-        value: daily,
-        onChanged: busy
-            ? null
-            : (v) {
-                daily = v;
-                changed();
-              },
-      ),
-      if (daily)
-        TextFormField(
-          initialValue: time,
-          enabled: !busy,
-          onChanged: (s) {
-            time = s;
-            changed();
-          },
-          decoration: InputDecoration(
-            labelText: '执行时间  HH:mm',
-            errorText: valid ? null : '请输入 00:00 至 23:59',
-          ),
-        ),
+      SchedulePanel(schedule, changed, busy),
+      gap(5),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
         dense: true,
@@ -129,38 +104,21 @@ Future<RowData> savePlan(
 String planError(Object e) => e is DispatchRejected
     ? e.message
     : e.toString().replaceFirst('Exception: ', '');
-Widget manualOption(bool value, ValueChanged<bool?>? change) =>
-    CheckboxListTile(
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.leading,
-      title: const Text('本次手动按回车'),
-      subtitle: const Text('写入后等待 60 秒。核对指令后在 Skydive 按一次 Enter。不改变定时和外部触发。'),
-      value: value,
-      onChanged: change,
-    );
-
-Future<RowData> runPlan(
-  RelayClient client,
-  RowData row, {
-  bool manualEnter = false,
-}) => client.invoke('library', {
-  'op': 'run',
-  'id': row['id'],
-  'version': row['version'],
-  if (manualEnter) 'manualEnter': true,
-});
+Future<RowData> runPlan(RelayClient client, RowData row) => client.invoke(
+  'library',
+  {'op': 'run', 'id': row['id'], 'version': row['version']},
+);
 
 class TaskLibrary extends StatefulWidget {
   const TaskLibrary({
     super.key,
     required this.client,
     required this.ready,
-    this.manualAvailable = false,
     required this.edit,
     required this.history,
   });
   final RelayClient client;
-  final bool ready, manualAvailable;
+  final bool ready;
   final ValueChanged<RowData> edit;
   final ValueChanged<String> history;
   @override
@@ -218,7 +176,6 @@ class _TaskLibraryState extends State<TaskLibrary> {
         : task['record'] == true
         ? '默认录屏开启时将录制全部屏幕。'
         : '本次不录屏。';
-    bool manualEnter = false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -234,13 +191,6 @@ class _TaskLibraryState extends State<TaskLibrary> {
                     ? '将删除「${task["name"]}」及其定时和外部触发设置，保留执行记录。'
                     : '${describePlan(task)}\n\n请收起敏感窗口并留出键鼠。$notice',
               ),
-              if (!remove && widget.manualAvailable)
-                StatefulBuilder(
-                  builder: (context, update) => manualOption(
-                    manualEnter,
-                    (v) => update(() => manualEnter = v!),
-                  ),
-                ),
             ],
           ),
         ),
@@ -267,16 +217,8 @@ class _TaskLibraryState extends State<TaskLibrary> {
         });
         toast('任务已删除');
       } else {
-        final result = await runPlan(
-          widget.client,
-          row,
-          manualEnter: manualEnter,
-        );
-        toast(
-          manualEnter
-              ? '等待写入完成，看到提示后在 Skydive 按一次回车'
-              : '中转已接单  ${result["id"]}',
-        );
+        final result = await runPlan(widget.client, row);
+        toast('中转已接单  ${result["id"]}');
       }
     } catch (e) {
       toast(planError(e));
@@ -379,7 +321,9 @@ class _TaskLibraryState extends State<TaskLibrary> {
                     txt(task['name'], 16, ink, FontWeight.w700),
                     gap(3),
                     txt(
-                      graph ? '${task["nodes"].length} 个节点' : task['prompt'],
+                      graph
+                          ? '${task["nodes"].length} 个节点 · 流程任务'
+                          : task['prompt'],
                       13,
                       muted,
                     ),
@@ -413,12 +357,11 @@ class _TaskLibraryState extends State<TaskLibrary> {
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 14,
             children: [
-              txt(
+              Text(
                 row['due'] == null
                     ? '手动运行'
-                    : '每天 ${task["daily"]}   ·   下次 ${timeOf(row["due"])}',
-                12,
-                muted,
+                    : '${PlanSchedule(task).summary}   ·   下次 ${timeOf(row["due"])}',
+                style: type(12, color: muted),
               ),
               if (task['recordMode'] == 'task') txt('独立录屏', 12, indigo),
               if (task['external'] == true)

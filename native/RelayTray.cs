@@ -171,7 +171,7 @@ internal sealed class RelayTray : IDisposable {
         Status("等待手动回车");
         icon.ShowBalloonTip(6000,"DiveCue · 等待手动回车","请核对 Skydive 指令，60 秒内按一次 Enter。请勿重复发送。",ToolTipIcon.Info);
     }
-    internal void Complete(int round,bool ok,string detail,string clip,bool notepad=false){
+    internal void Complete(int round,bool ok,string detail,string clip,bool notepad=false,bool removed=false){
         ReportSkydive();
         if(!ok)paused=true;
         Status(!ok?"已暂停 · "+detail:paused?"已暂停":"已完成第 "+round+" 条，等待任务");
@@ -181,8 +181,9 @@ internal sealed class RelayTray : IDisposable {
           }else if(ok && detail=="finished_unverified")icon.ShowBalloonTip(3000,"DiveCue","桌面操作结束，请核对目标应用。",ToolTipIcon.Info);
           else if(notepad && !ok)icon.ShowBalloonTip(4500,"记事本对照未通过","请核对记事本焦点和执行记录。未派发 Skydive 任务。",ToolTipIcon.Warning);
           else if(ok && detail=="notepad_verified")icon.ShowBalloonTip(3500,"记事本对照通过","已确认记事本收到一次回车。请在执行记录查看进程权限。",ToolTipIcon.Info);
+          else if(ok && detail=="draft_recovered")icon.ShowBalloonTip(3500,"DiveCue","已清理匹配的草稿，未发送任务。",ToolTipIcon.Info);
           else if(ok)icon.ShowBalloonTip(2600,"DiveCue","第 "+round+" 条任务已核验，打开控制台查看结果。",ToolTipIcon.Info);
-        else if(!ok)icon.ShowBalloonTip(5500,"DiveCue · 已暂停",FailureHint(detail)+"（"+detail+"）请核对执行记录。",ToolTipIcon.Warning);
+        else if(!ok)icon.ShowBalloonTip(5500,"DiveCue · 已暂停",(removed?"发送失败，已自动清理本次草稿。":FailureHint(detail))+"（"+detail+"）请核对执行记录。",ToolTipIcon.Warning);
     }
     static string FailureHint(string detail){
         var input=Regex.Match(detail,@"\A(enter|button_key)_failed_([01])_([0-9]{1,10})_(vk|scan)\z");
@@ -193,7 +194,7 @@ internal sealed class RelayTray : IDisposable {
                 (count=="1"?"可能已触发，请勿重发。":"请检查输入框。");
         }
         switch(detail){
-            case "draft_present":return "已有草稿，未覆盖。";
+            case "draft_present":return "已有草稿，未覆盖。可到「连接与设置」核对清理。";
             case "draft_changed":return "输入框内容变化，未发送。";
             case "focus_denied":return "输入框未获得焦点。";
             case "send_disabled":return "发送按钮未启用。";

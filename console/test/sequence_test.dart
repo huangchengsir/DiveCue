@@ -14,6 +14,7 @@ class Fixture extends RelayClient {
     if (cmd == 'studio' && input?['command'] == 'list') {
       return {'names': <String>[]};
     }
+    if (cmd == 'library' && input?['op'] == 'list') return {'items': []};
     if (cmd == 'dashboard') {
       return {
         'state': 'ready',
@@ -143,7 +144,9 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('新建任务'));
     await t.pumpAndSettle();
-    await t.tap(find.text('多步骤任务'));
+    await t.tap(find.text('流程任务'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('使用示例流程'));
     await t.pumpAndSettle();
     expect(find.text('流程画布'), findsOneWidget);
     for (final value in ['9', '2']) {

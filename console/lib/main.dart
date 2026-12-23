@@ -14,6 +14,7 @@ import 'sequence.dart';
 part 'studio.dart';
 part 'replay.dart';
 part 'library.dart';
+part 'schedule.dart';
 part 'choices.dart';
 part 'sequence_view.dart';
 
@@ -82,7 +83,7 @@ const failures = {
   'window_unavailable': '请恢复目标窗口',
   'history_write_failed': '执行记录写入失败',
   'timeout': '等待窗口回执超时',
-  'draft_present': 'Skydive 中有未发送的草稿',
+  'draft_present': 'Skydive 中已有草稿，可在「连接与设置」核对清理',
   'tool_changed': '接口配置已更改',
   'tool_failed': '接口查询失败',
   'user_cancelled': '已从队列取消',
@@ -158,6 +159,7 @@ String deliveryReport(RowData row) {
 String deliveryLine(Map event) {
   final stage =
       const {
+        'draft_removed': '已自动清理本次草稿',
         'manual_wait': '等待手动回车',
         'manual_observed': '手动模式已观察到任务启动',
         'written': '已写入输入框',
@@ -597,6 +599,7 @@ class _HomeState extends State<Home> {
         onlyIssues = issuesOnly;
       });
 
+  int libraryRevision = 0;
   FlowDraft flowDraft = FlowDraft();
   bool get canDispatch =>
       available &&
@@ -631,12 +634,103 @@ class _HomeState extends State<Home> {
       ),
     );
     if (mounted && history != true && flowDraft.row != null) {
+      libraryRevision++;
       go(4);
     }
     if (mounted && history == true) {
       go(2);
       await refresh(force: true);
     }
+  }
+
+  Future<List<RowData>> loadPlans() async {
+    final response = await widget.client.invoke('library', {'op': 'list'});
+    return (response['items'] as List).cast<RowData>();
+  }
+
+  Future<FlowDraft?> chooseFlow(String prompt) async {
+    final data = loadPlans();
+    return showDialog<FlowDraft>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: Colors.white,
+        title: const Text('新建流程任务'),
+        scrollable: true,
+        content: SizedBox(
+          width: 450,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('在画布中编辑节点和分支，保存时可设置定时与外部触发。', style: type(13, color: muted)),
+              gap(14),
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                tileColor: ice,
+                leading: const Icon(Icons.add_box_outlined, color: indigo),
+                title: txt('新建画布', 15, indigo, FontWeight.w700),
+                subtitle: Text(
+                  prompt.trim().isEmpty ? '从一个起始节点开始' : '将当前指令带入桌面节点',
+                ),
+                onTap: () => Navigator.pop(c, FlowDraft.blank(prompt)),
+              ),
+              ListTile(
+                leading: const Icon(Icons.route_outlined, color: indigo),
+                title: const Text('使用示例流程'),
+                subtitle: const Text('含数据、条件和两个桌面分支'),
+                onTap: () => Navigator.pop(c, FlowDraft()),
+              ),
+              const Divider(color: line, height: 24),
+              txt('从任务库复用', 14, ink, FontWeight.w700),
+              gap(5),
+              Text(
+                '创建独立副本，默认关闭定时与外部触发。原任务保持不变。',
+                style: type(12, color: muted),
+              ),
+              gap(8),
+              FutureBuilder<List<RowData>>(
+                future: data,
+                builder: (context, state) {
+                  if (state.hasError) {
+                    return Text(
+                      planError(state.error!),
+                      style: type(13, color: red),
+                    );
+                  }
+                  if (!state.hasData) return const LinearProgressIndicator();
+                  final flows = state.data!.where(
+                    (r) => r['task']['nodes'] != null,
+                  );
+                  if (flows.isEmpty) return txt('暂无已保存的流程', 13, muted);
+                  return Column(
+                    children: [
+                      for (final r in flows)
+                        ListTile(
+                          leading: const Icon(
+                            Icons.account_tree_outlined,
+                            color: indigo,
+                          ),
+                          title: txt(r['task']['name']),
+                          subtitle: Text('${r["task"]["nodes"].length} 个节点'),
+                          trailing: const Icon(Icons.copy_outlined, size: 17),
+                          onTap: () => Navigator.pop(c, FlowDraft.copy(r)),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('返回'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> compose([RowData? row]) async {
@@ -652,7 +746,7 @@ class _HomeState extends State<Home> {
     final independent = h['taskVideo'] == true;
     bool explicit = saved?['recordMode'] == 'task';
     bool record = explicit || (screen && saved?['record'] != false);
-    bool manualEnter = false;
+    FlowDraft? newFlow;
     bool editedRecording = false;
     bool busy = false, multi = false, savedOnly = false;
     final useLibrary = hasLibrary;
@@ -704,7 +798,7 @@ class _HomeState extends State<Home> {
                 }, row);
                 if (run) {
                   dispatched = true;
-                  await runPlan(widget.client, row!, manualEnter: manualEnter);
+                  await runPlan(widget.client, row!);
                 }
               } else {
                 dispatched = true;
@@ -755,12 +849,18 @@ class _HomeState extends State<Home> {
                     TextButton.icon(
                       onPressed: busy
                           ? null
-                          : () {
+                          : () async {
+                              if (useLibrary) {
+                                newFlow = await chooseFlow(
+                                  automatic ? prompt : '',
+                                );
+                                if (!c.mounted || newFlow == null) return;
+                              }
                               multi = true;
                               Navigator.pop(c);
                             },
                       icon: const Icon(Icons.account_tree_outlined, size: 17),
-                      label: const Text('多步骤任务'),
+                      label: Text(useLibrary ? '流程任务' : '多步骤任务'),
                     ),
                 ],
               ),
@@ -818,11 +918,6 @@ class _HomeState extends State<Home> {
                           labelText: '预期出现的完整文字（选填）',
                           helperText: '留空时需要在目标应用核对结果',
                         ),
-                      ),
-                    if (useLibrary && h['manualEnter'] == true)
-                      manualOption(
-                        manualEnter,
-                        busy ? null : (v) => update(() => manualEnter = v!),
                       ),
                     if (supported)
                       CheckboxListTile(
@@ -883,6 +978,7 @@ class _HomeState extends State<Home> {
     );
     if (!mounted) return;
     if (multi) {
+      if (newFlow != null) flowDraft = newFlow!;
       await openFlow();
       return;
     }
@@ -900,8 +996,6 @@ class _HomeState extends State<Home> {
           ? '未能确认派发，请先核对任务库和执行记录，避免重复派发。'
           : savedOnly
           ? '已保存到任务库'
-          : manualEnter
-          ? '等待写入完成，看到提示后在 Skydive 按一次回车'
           : useLibrary
           ? '已保存，中转已接单，等待 Skydive 执行'
           : '中转已接单，等待 Skydive 执行  $id',
@@ -1002,9 +1096,9 @@ class _HomeState extends State<Home> {
                       child: page == 4
                           ? hasLibrary
                                 ? TaskLibrary(
+                                    key: ValueKey(libraryRevision),
                                     client: widget.client,
                                     ready: canDispatch,
-                                    manualAvailable: h['manualEnter'] == true,
                                     edit: editPlan,
                                     history: (id) {
                                       go(2);
@@ -1171,7 +1265,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('v0.3.11-beta.3', 11, muted),
+                    txt('v0.3.11-beta.4', 11, muted),
                   ],
                 ),
               ),
@@ -1902,6 +1996,156 @@ class _HomeState extends State<Home> {
     await apply(widget.client.launchNet10);
   }
 
+  bool get canClean =>
+      available &&
+      !active &&
+      !blocked &&
+      queue.isEmpty &&
+      h['sessionDisconnected'] != true;
+  Future<void> recoverDraft() async {
+    final candidates = <RowData>[];
+    try {
+      if (hasLibrary) {
+        for (final row in await loadPlans()) {
+          final task = row['task'];
+          if (task['nodes'] == null) {
+            candidates.add(task);
+          } else {
+            for (final node in task['nodes']) {
+              if (node['kind'] == 'desktop') {
+                candidates.add({
+                  'name': '${task["name"]} · ${node["name"]}',
+                  'app': 'auto',
+                  'prompt': node['prompt'],
+                });
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) toast(planError(e));
+    }
+    if (!mounted || !canClean) return;
+    final chosen = await showDialog<RowData>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('核对遗留草稿'),
+        scrollable: true,
+        backgroundColor: Colors.white,
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '选择产生草稿的原任务。只清除与完整指令一致的内容，不发送任务。',
+                style: type(13, color: muted),
+              ),
+              for (final task in candidates)
+                ListTile(
+                  title: txt(task['name']),
+                  subtitle: txt(task['prompt'], 12, muted),
+                  leading: const Icon(
+                    Icons.description_outlined,
+                    color: indigo,
+                  ),
+                  onTap: () => Navigator.pop(c, task),
+                ),
+              TextButton.icon(
+                onPressed: () => Navigator.pop(c, <String, dynamic>{}),
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                label: const Text('填写原指令'),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
+    );
+    if (chosen == null || !mounted || !canClean) return;
+    var prompt = chosen['prompt'] as String? ?? '';
+    var automatic = chosen['app'] != 'msedge';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          title: const Text('确认核对并清理？'),
+          scrollable: true,
+          backgroundColor: Colors.white,
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (chosen.isEmpty) ...[
+                  ScopeChoices(
+                    automatic: automatic,
+                    select: (v) => update(() => automatic = v),
+                  ),
+                  gap(12),
+                  TextField(
+                    minLines: 2,
+                    maxLines: 5,
+                    maxLength: 700,
+                    onChanged: (v) => update(() => prompt = v),
+                    decoration: const InputDecoration(
+                      labelText: '原任务指令（不含系统前缀）',
+                    ),
+                  ),
+                ] else ...[
+                  txt(automatic ? '自动选择应用' : '仅 Edge', 13, indigo),
+                  gap(8),
+                  Text(prompt),
+                  gap(12),
+                ],
+                Text(
+                  '请确认这是要清理的草稿。内容不同会保留原文，完成后不会自动恢复派发。',
+                  style: type(13, color: muted),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: prompt.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(c, true),
+              child: const Text('核对并清理'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted || !canClean) return;
+    final id = widget.client.newId();
+    try {
+      await widget.client.invoke('desktop', {
+        'id': id,
+        'action': 'desktop',
+        'app': automatic ? 'auto' : 'msedge',
+        'probe': 'recover',
+        'prompt': prompt,
+      });
+      if (!mounted) return;
+      go(2);
+      search.text = id;
+      toast('已请求核对草稿，请查看清理结果');
+      await refresh(force: true);
+    } catch (e) {
+      if (mounted) toast(planError(e));
+    }
+  }
+
   Future<void> checkNotepad() async {
     if (!await confirm(
           '运行记事本对照？',
@@ -1980,6 +2224,16 @@ class _HomeState extends State<Home> {
             else if (phase == 'unreachable')
               item(Icons.info_outline, '测试派发', '当前连接异常。请检查托盘中转状态，确认已退出后刷新。'),
           ],
+          if (h['draftRecovery'] == true)
+            item(
+              Icons.cleaning_services_outlined,
+              '清理遗留草稿',
+              '按原任务核对全文，不重发任务，不恢复派发。',
+              OutlinedButton(
+                onPressed: canClean ? recoverDraft : null,
+                child: const Text('核对草稿'),
+              ),
+            ),
           if (h['inputProbe'] == true)
             item(
               Icons.keyboard_return_rounded,

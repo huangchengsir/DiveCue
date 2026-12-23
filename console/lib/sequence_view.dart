@@ -36,8 +36,28 @@ extension _NodeLook on FlowNode {
 class FlowDraft {
   FlowDraft();
   RowData? row;
+  String? suggestedName;
+  FlowDraft.blank(String prompt) {
+    flow = TaskFlow([FlowNode(1, FlowKind.input, '起始数据')]);
+    if (prompt.trim().isNotEmpty) {
+      flow.nodes.first.next = 2;
+      flow.nodes.add(FlowNode(2, FlowKind.desktop, '桌面执行', prompt: prompt));
+    }
+    serial = flow.nodes.length;
+    selected = 1;
+    example = false;
+  }
+  FlowDraft.copy(RowData saved) {
+    _load(saved);
+    suggestedName = copyName(saved['task']['name']);
+  }
+  static String copyName(String name) =>
+      '${String.fromCharCodes(name.runes.take(26))} · 副本';
   FlowDraft.load(RowData saved) {
     row = saved;
+    _load(saved);
+  }
+  void _load(RowData saved) {
     final list = (saved['task']['nodes'] as List).cast<RowData>();
     flow = TaskFlow([
       for (final n in list)
@@ -72,6 +92,7 @@ class FlowDraft {
       }
     }
   }
+
   List<RowData> encode() => [
     for (final n in flow.nodes)
       {
@@ -157,18 +178,33 @@ class _SequenceViewState extends State<SequenceView> {
     } catch (_) {}
   }
 
-  Future<bool> saveGraph() async {
+  Future<bool> saveGraph({bool copy = false, bool execute = false}) async {
     final issue = flow.validate();
     if (issue != null || !widget.library) {
       setState(() => message = issue ?? '请启动带任务库的新版中转。');
       return false;
     }
-    final options = PlanOptions(draft.row);
+    final target = copy ? null : draft.row;
+    final options = PlanOptions(target);
+    if (copy) {
+      options.name = FlowDraft.copyName(draft.row!['task']['name']);
+    } else if (target == null) {
+      options.name = draft.suggestedName ?? '';
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
-          title: const Text('保存流程'),
+          backgroundColor: Colors.white,
+          title: Text(
+            execute
+                ? '保存并执行流程'
+                : copy
+                ? '另存为新任务'
+                : target == null
+                ? '保存流程任务'
+                : '更新流程任务',
+          ),
           scrollable: true,
           content: SizedBox(
             width: 430,
@@ -181,7 +217,13 @@ class _SequenceViewState extends State<SequenceView> {
             ),
             FilledButton(
               onPressed: options.valid ? () => Navigator.pop(c, true) : null,
-              child: const Text('保存到任务库'),
+              child: Text(
+                execute
+                    ? '保存并执行'
+                    : target == null
+                    ? '保存到任务库'
+                    : '更新任务',
+              ),
             ),
           ],
         ),
@@ -197,7 +239,9 @@ class _SequenceViewState extends State<SequenceView> {
             : draft.row?['task']['record'] ?? screen,
         if (explicit) 'recordMode': 'task',
         'nodes': draft.encode(),
-      }, draft.row);
+      }, target);
+      draft.example = false;
+      draft.suggestedName = null;
       if (mounted) setState(() => message = '已保存到任务库');
       return true;
     } catch (e) {
@@ -395,6 +439,7 @@ class _SequenceViewState extends State<SequenceView> {
     if (mounted && template != null) {
       edit(() {
         draft.row = null;
+        draft.suggestedName = null;
         screen = widget.screen;
         explicit = editedRecording = false;
         draft.serial = template;
@@ -511,7 +556,7 @@ class _SequenceViewState extends State<SequenceView> {
       if (!mounted || ok != true) return;
     }
 
-    if (!simulate && (!await saveGraph() || !mounted)) return;
+    if (!simulate && (!await saveGraph(execute: true) || !mounted)) return;
     final seq = Sequence(
       widget.client,
       flow,
@@ -858,27 +903,30 @@ class _SequenceViewState extends State<SequenceView> {
                       ),
                     if (n.desktop) ...[
                       Text('采用固定指令。桌面操作后停下核对。', style: type(12, color: muted)),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: const Text('录制此流程的桌面操作'),
-                        subtitle: Text(
-                          recordingHint(
-                            widget.taskVideo,
-                            widget.screen,
-                            explicit,
-                            screen,
+                      Material(
+                        color: Colors.white,
+                        child: CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text('录制此流程的桌面操作'),
+                          subtitle: Text(
+                            recordingHint(
+                              widget.taskVideo,
+                              widget.screen,
+                              explicit,
+                              screen,
+                            ),
                           ),
+                          value: screen,
+                          onChanged:
+                              locked || (!widget.taskVideo && !widget.screen)
+                              ? null
+                              : (v) => edit(() {
+                                  screen = v!;
+                                  explicit = widget.taskVideo && screen;
+                                  editedRecording = true;
+                                }),
                         ),
-                        value: screen,
-                        onChanged:
-                            locked || (!widget.taskVideo && !widget.screen)
-                            ? null
-                            : (v) => edit(() {
-                                screen = v!;
-                                explicit = widget.taskVideo && screen;
-                                editedRecording = true;
-                              }),
                       ),
                     ],
                   ],
@@ -1371,7 +1419,7 @@ class _SequenceViewState extends State<SequenceView> {
             if (MediaQuery.sizeOf(context).width > 620) gap(14),
             Expanded(
               child: txt(
-                '${draft.example ? "示例 · " : ""}${flow.nodes.length} 个节点',
+                '${draft.row?["task"]["name"] ?? draft.suggestedName ?? (draft.example ? "示例" : "新流程")} · ${flow.nodes.length} 个节点',
                 13,
                 muted,
               ),
@@ -1418,15 +1466,21 @@ class _SequenceViewState extends State<SequenceView> {
               child: const Text('查看执行记录'),
             ),
           ] else ...[
-            IconButton(
-              tooltip: '保存流程',
-              onPressed: saveGraph,
-              icon: const Icon(
-                Icons.bookmark_add_outlined,
-                color: indigo,
-                size: 20,
+            Tooltip(
+              message: '保存流程',
+              child: TextButton.icon(
+                onPressed: () => saveGraph(),
+                icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                label: Text(
+                  MediaQuery.sizeOf(context).width < 680
+                      ? '保存'
+                      : draft.row == null
+                      ? '保存为任务'
+                      : '更新任务',
+                ),
               ),
             ),
+            gap(6),
             OutlinedButton.icon(
               onPressed: () => start(simulate: true),
               icon: const Icon(Icons.route_outlined, size: 17),
@@ -1482,7 +1536,17 @@ class _SequenceViewState extends State<SequenceView> {
                     style: type(12, color: message.isEmpty ? muted : indigo),
                   ),
                 ),
-                if (!locked && message.isNotEmpty)
+                if (!locked && draft.row != null)
+                  TextButton(
+                    onPressed: () => saveGraph(copy: true),
+                    child: const Text('另存为'),
+                  ),
+                if (!locked && message == '已保存到任务库')
+                  TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    child: const Text('查看任务库'),
+                  )
+                else if (!locked && message.isNotEmpty)
                   TextButton(
                     onPressed: () => setState(() {
                       trace.clear();
