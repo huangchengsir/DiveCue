@@ -109,7 +109,11 @@ internal static class DiveCueHost {
             !Regex.IsMatch(args[1],@"\A[0-9a-f]{32}\z") || !Int32.TryParse(args[2],out pid)) return 2;
         using(var watchdog=new System.Threading.Timer(x=>Environment.Exit(9),null,15000,Timeout.Infinite))
         using(var channel=new NamedPipeClientStream(".",Pipe(args[1]),PipeDirection.InOut,PipeOptions.None,TokenImpersonationLevel.Anonymous)){
+#if NET10_0_OR_GREATER
+            channel.Connect(15000);
+#else
             channel.Connect(5000);
+#endif
             uint host;
             if(!GetNamedPipeServerProcessId(channel.SafePipeHandle,out host)||host!=pid)return 3;
             using(var output=new StreamWriter(channel,new System.Text.UTF8Encoding(false),1024,true){AutoFlush=true})
@@ -175,7 +179,7 @@ internal static class DiveCueHost {
                     using(var proc=Process.Start(new ProcessStartInfo{
                         FileName=net10?WorkerPath:TrayPath,Arguments="--session "+run+" "+Pid,
                         UseShellExecute=true, Verb="runas", WindowStyle=ProcessWindowStyle.Hidden})){
-                        if(!wait.AsyncWaitHandle.WaitOne(8000))throw new TimeoutException();
+                        if(!wait.AsyncWaitHandle.WaitOne(net10?15000:8000))throw new TimeoutException();
                         server.EndWaitForConnection(wait);
                         uint child;
                         if(!GetNamedPipeClientProcessId(server.SafePipeHandle,out child) || child!=proc.Id)throw new IOException();

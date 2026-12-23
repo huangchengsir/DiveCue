@@ -24,6 +24,9 @@ jobs:
       - name: Compile Windows helpers
         shell: pwsh
         run: ./build.ps1 -SkipConsole -WithNet10
+      - name: Check worker startup, timeouts and exit codes
+        shell: pwsh
+        run: ./scripts/test-runtime.ps1 -OutDir (Resolve-Path ./build/bin).Path
       - name: Check composer rules and worker protocol
         shell: pwsh
         run: ./scripts/test-composer.ps1

@@ -19,7 +19,7 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-> [下载 v0.3.11-beta.1 测试包](https://github.com/huangchengsir/DiveCue/releases/download/v0.3.11-beta.1/DiveCue-win-x64.zip) · 可选 .NET 10 工作进程。自动回车兼容性仍在验证，顶部链接指向稳定版。
+> [下载 v0.3.11-beta.2 测试包](https://github.com/huangchengsir/DiveCue/releases/download/v0.3.11-beta.2/DiveCue-win-x64.zip) · 可选 .NET 10 工作进程。自动回车兼容性仍在验证，顶部链接指向稳定版。
 
 ![DiveCue 演示，从调试订单接口、串联物流查询到查看 Skydive 回执](docs/media/workflow.gif)
 
@@ -193,6 +193,7 @@ DiveCue 会尝试从预览恢复编辑框，连续两次比对完整指令，再
 ### .NET 10 工作进程测试
 
 1. 将测试包完整解压到新目录。打开 DiveCue → 连接与设置 → 运行自检。此项无需 UAC，检查包内 x64 运行时、UI Automation 初始化和三次通信，不发按键。
+   如果旧版报（6），请用 beta.2 重测。新版分别显示工作进程提前退出、等待连接超时（12）、等待首次回复超时（13）和后续回复超时（14）。
 2. 确认没有等待任务，检查已启用的定时计划。若中转正在运行，先退出中转。点击「用 .NET 10 启动」，核对 UAC 中的 `net10\DiveCueWorker.exe`。启动后「派发进程」应显示 .NET 10 和 PID。
 3. 先做下方记事本对照。确认换行后，再派发一条无副作用的计算器任务。执行记录与复制诊断会标注 `workerRuntime`。检查 `sender` 与工作进程 PID 是否一致。
 4. 该选择仅在本次中转会话生效，包括任务库、定时和外部触发的任务。退出中转后从概览启动仍使用 .NET Framework。两条路径共用 SendInput 与防重复提交检查。没有虚拟键盘驱动，通信通过不能证明自动发送成功。

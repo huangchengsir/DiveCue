@@ -81,7 +81,13 @@ class RelayClient {
     final out = p.stdout.transform(utf8.decoder).join();
     final errors = p.stderr.transform(utf8.decoder).join();
     final timeout = Timer(
-      Duration(seconds: studio || cmd == 'check-net10' ? 25 : 10),
+      Duration(
+        seconds: cmd == 'check-net10'
+            ? 44
+            : studio
+            ? 25
+            : 10,
+      ),
       p.kill,
     );
     try {

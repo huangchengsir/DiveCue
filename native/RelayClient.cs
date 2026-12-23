@@ -129,7 +129,7 @@ internal static class RelayClient {
                     if(child.WaitForExit(900)){
                         if(child.ExitCode==20)throw new Exception("执行记录正在被另一个中转实例使用。请检查托盘或其他登录会话。");
                         if(child.ExitCode==21)throw new Exception("无法打开执行记录。请检查本机存档目录、权限和磁盘空间。");
-                        if(net10)throw new Exception(".NET 10 工作进程未启动。请核对自检结果、完整解压目录和 UAC。");
+                        if(net10)throw new Exception(".NET 10 工作进程未启动。请在「连接与设置」中运行自检，并核对 Windows 授权结果。");
                         throw new Exception("服务已退出。请检查 Skydive 是否可用，并确认 UAC。");
                     }
                     try{
@@ -216,7 +216,11 @@ internal static class RelayClient {
                 using(var check=Process.Start(new ProcessStartInfo(Path.Combine(dir,"DiveCueHost.exe"),"--check-net10"){
                     WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true
                 })){
-                    if(!check.WaitForExit(18000)){check.Kill();throw new TimeoutException();}
+                    if(!check.WaitForExit(38000)){
+                        check.Kill();
+                        Console.WriteLine(Json.Serialize(new {ok=false,code=16}));
+                        return 0;
+                    }
                     Console.WriteLine(Json.Serialize(new {ok=check.ExitCode==0,code=check.ExitCode}));
                     return 0;
                 }

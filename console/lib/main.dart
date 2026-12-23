@@ -175,6 +175,34 @@ String deliveryLine(Map event) {
   return '${event["ms"]} ms   $stage${count == null ? "" : " · $count/2"}${count == null || count == 2 ? "" : " · Win32 $code"}';
 }
 
+String runtimeCheckMessage(RowData result) {
+  if (result['ok'] == true) return '通信 3/3 通过 · 未测试按键';
+  final code = result['code'];
+  if (code is! int) return '未收到有效的自检结果，请检查控制台和中转版本。';
+  final reason = switch (code) {
+    2 => '工作进程参数不匹配，请确认所有组件来自同一版本',
+    3 || 21 => '进程身份或会话校验失败',
+    4 || 22 => '运行时或 Windows UI 自动化初始化失败',
+    5 || 7 => '通信内容校验失败，请确认所有组件来自同一版本',
+    6 => '旧版通信超时或中断，请使用新版完整目录',
+    8 || 9 => '自检进程未按时结束',
+    10 => '未找到 DiveCueWorker.exe，请完整解压到新目录',
+    11 => 'Windows 未能启动工作进程，请检查文件和运行权限',
+    12 => '等待连接超过 15 秒，工作进程未连上',
+    13 => '已连接，等待首次回复超过 10 秒',
+    14 => '已收到首次回复，后续通信超时',
+    15 || 23 => '工作进程在自检完成前断开',
+    16 => '等待自检主进程超时',
+    20 => '工作进程无法连接本地管道',
+    1 => '自检主进程异常',
+    _ => '工作进程提前退出',
+  };
+  final id = code < 0
+      ? '0x${code.toUnsigned(32).toRadixString(16).padLeft(8, '0').toUpperCase()}'
+      : '$code';
+  return '自检失败（$id）· $reason';
+}
+
 String runtimeName(dynamic runtime) => switch (runtime) {
   'net10' => '.NET 10',
   'framework' => '.NET Framework',
@@ -1142,7 +1170,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('v0.3.11-beta.1', 11, muted),
+                    txt('v0.3.11-beta.2', 11, muted),
                   ],
                 ),
               ),
@@ -1846,11 +1874,9 @@ class _HomeState extends State<Home> {
     String message;
     try {
       final result = await widget.client.invoke('check-net10');
-      message = result['ok'] == true
-          ? '通信 3/3 通过 · 未测试按键'
-          : '自检失败（${result['code']}）· 请重新完整解压';
+      message = runtimeCheckMessage(result);
     } catch (_) {
-      message = '未收到自检结果，请检查便携包';
+      message = '未收到自检结果，请检查控制台和中转版本';
     }
     if (mounted) {
       setState(() {
@@ -1916,6 +1942,14 @@ class _HomeState extends State<Home> {
                 ? '${runtimeName(h['workerRuntime'])} · PID ${h['workerPid']}   ·   已派发 ${h['round']} 次   ·   UAC 请求 ${h['requests']} 次'
                 : status,
           ),
+          if (h['net10Available'] != true)
+            item(
+              Icons.science_outlined,
+              '.NET 10 兼容性测试',
+              h['net10Available'] == false
+                  ? '未找到 net10\\DiveCueWorker.exe。请使用包含 .NET 10 的完整测试包。'
+                  : '尚未读取到本机组件状态，请刷新。',
+            ),
           if (h['net10Available'] == true) ...[
             item(
               Icons.science_outlined,
@@ -1941,7 +1975,9 @@ class _HomeState extends State<Home> {
                 ),
               )
             else if (online && h['workerRuntime'] != 'net10')
-              item(Icons.info_outline, '切换工作进程', '退出中转后可在此用 .NET 10 启动。'),
+              item(Icons.info_outline, '切换工作进程', '退出中转后可在此用 .NET 10 启动。')
+            else if (phase == 'unreachable')
+              item(Icons.info_outline, '测试派发', '当前连接异常。请检查托盘中转状态，确认已退出后刷新。'),
           ],
           if (h['inputProbe'] == true)
             item(

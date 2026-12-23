@@ -57,6 +57,19 @@ class Mock extends RelayClient {
 }
 
 void main() {
+  test(
+    'runtime failures distinguish slow startup, missing files and early exit',
+    () {
+      String message(int code) =>
+          runtimeCheckMessage({'ok': false, 'code': code});
+      expect(message(6), isNot(contains('解压')));
+      expect(message(10), contains('解压'));
+      expect(message(12), contains('等待连接'));
+      expect(message(13), contains('首次回复'));
+      expect(message(14), contains('后续通信'));
+      expect(message(-532462766), contains('0xE0434352'));
+    },
+  );
   testWidgets('net10 check never dispatches and launch requires confirmation', (
     t,
   ) async {
