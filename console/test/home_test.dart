@@ -67,6 +67,8 @@ void main() {
       expect(message(12), contains('等待连接'));
       expect(message(13), contains('首次回复'));
       expect(message(14), contains('后续通信'));
+      expect(message(-2146233082), contains('0x80131506'));
+      expect(message(-2146233082), contains('执行引擎'));
       expect(message(-532462766), contains('0xE0434352'));
     },
   );
@@ -91,6 +93,8 @@ void main() {
     await t.ensureVisible(find.text('用 .NET 10 启动'));
     await t.tap(find.text('用 .NET 10 启动'));
     await t.pumpAndSettle();
+    expect(find.textContaining('dotnet.exe'), findsWidgets);
+    expect(find.textContaining('DiveCueWorker.dll'), findsOneWidget);
     expect(mock.commands, ['check-net10']);
     await t.tap(find.text('启动测试进程'));
     await t.pumpAndSettle();

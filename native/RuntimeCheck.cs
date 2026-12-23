@@ -48,14 +48,12 @@ internal static class RuntimeCheck {
         if(!child.WaitForExit(400))return fallback;
         return child.ExitCode==0?15:child.ExitCode;
     }
-    internal static int Run(string exe){
-        if(!File.Exists(exe))return 10;
-        string key=Guid.NewGuid().ToString("N");
+    internal static int Run(){
+        if(!Net10Worker.Available)return 10;
+        Guid key=Guid.NewGuid();
         try{
-            using(var pipe=new NamedPipeServerStream("DiveCueCheck-"+key,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous))
-            using(var child=Process.Start(new ProcessStartInfo(exe,"--check "+key+" "+Process.GetCurrentProcess().Id){
-                UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(exe),CreateNoWindow=true
-            })){
+            using(var pipe=new NamedPipeServerStream("DiveCueCheck-"+key.ToString("N"),PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous))
+            using(var child=Process.Start(Net10Worker.StartInfo(false,key))){
                 try{
                     var connect=pipe.BeginWaitForConnection(null,null);
                     var clock=Stopwatch.StartNew();

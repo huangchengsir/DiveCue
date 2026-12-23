@@ -11,6 +11,30 @@ using System.Web.Script.Serialization;
 using System.Collections.Generic;
 using System.Windows.Forms;
 
+// Shared by the dashboard, the unprivileged check and the one-time UAC launch.
+// Both modes always use this package's host and assembly, never PATH or task input.
+internal static class Net10Worker {
+    static readonly string Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"net10");
+    static readonly string Host=Path.Combine(Folder,"dotnet.exe");
+    static readonly string AssemblyPath=Path.Combine(Folder,"DiveCueWorker.dll");
+    internal static bool Available {
+        get {
+            return File.Exists(Host) && File.Exists(AssemblyPath) &&
+                File.Exists(Path.Combine(Folder,"DiveCueWorker.runtimeconfig.json")) &&
+                File.Exists(Path.Combine(Folder,"DiveCueWorker.deps.json"));
+        }
+    }
+    internal static ProcessStartInfo StartInfo(bool session,Guid id){
+        if(!Available)throw new FileNotFoundException();
+        return new ProcessStartInfo{
+            FileName=Host,WorkingDirectory=Folder,
+            Arguments="\""+AssemblyPath+"\" "+(session?"--session ":"--check ")+id.ToString("N")+" "+Process.GetCurrentProcess().Id,
+            UseShellExecute=session,Verb=session?"runas":"",
+            CreateNoWindow=!session,WindowStyle=ProcessWindowStyle.Hidden
+        };
+    }
+}
+
 internal static class RelayClient {
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     static string url,key,control;
@@ -151,7 +175,7 @@ internal static class RelayClient {
         var dir=AppDomain.CurrentDomain.BaseDirectory;
         data["recording"]=!File.Exists(Path.Combine(Root,"recording.off"));
         data["desktopRecording"]=File.Exists(Path.Combine(Root,"desktop-recording.on"));
-        data["net10Available"]=File.Exists(Path.Combine(dir,@"net10\DiveCueWorker.exe"));
+        data["net10Available"]=Net10Worker.Available;
         data["encoder"]=File.Exists(Path.Combine(dir,"PanelEncoder.exe"));
         data["remote"]=SystemInformation.TerminalServerSession;
         data["autostart"]=Object.Equals(Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,"SkydiveRelay",""),StartupCommand());

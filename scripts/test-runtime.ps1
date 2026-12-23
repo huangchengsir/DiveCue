@@ -12,13 +12,28 @@ function Assert-CheckResult([string]$Scenario,[int]$Expected){
     Write-Output "$Scenario code=$($result.code) elapsed=$($time.ElapsedMilliseconds) ms"
     if($LASTEXITCODE -or $null -eq $result.code -or $result.code -ne $Expected -or $result.ok -ne ($Expected -eq 0)){throw "Unexpected $Scenario result"}
 }
-if(!$Legacy){Assert-CheckResult 'missing' 10}
-& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 "/out:$($work.FullName)\DiveCueWorker.exe" "$PSScriptRoot\..\test\RuntimeFixture.cs"
+if(!$Legacy){
+    Assert-CheckResult 'missing' 10
+    # Run the fixture through the real packaged host in a path with spaces.
+    foreach($name in 'host','shared','DiveCueWorker.deps.json','DiveCueWorker.runtimeconfig.json'){
+        Copy-Item -LiteralPath (Join-Path "$OutDir\net10" $name) -Destination $work.FullName -Recurse
+    }
+    Copy-Item -LiteralPath "$OutDir\net10\dotnet.exe" -Destination $work.FullName
+    Assert-CheckResult 'missing-assembly' 10
+}
+$file=if($Legacy){'DiveCueWorker.exe'}else{'DiveCueWorker.dll'}
+& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 "/out:$($work.FullName)\$file" "$PSScriptRoot\..\test\RuntimeFixture.cs"
 if($LASTEXITCODE){throw 'Fixture compile failed'}
 if($Legacy){
     Assert-CheckResult 'exit' 6
     Assert-CheckResult 'slow' 6
 }else{
+    # Inspect the real session launch configuration without requesting UAC.
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /codepage:65001 /main:WorkerLaunchFixture /r:System.Windows.Forms.dll /r:System.Security.dll /r:System.Web.Extensions.dll "/out:$($test.FullName)\WorkerLaunchFixture.exe" "$PSScriptRoot\..\native\RelayClient.cs" "$PSScriptRoot\..\test\WorkerLaunchFixture.cs"
+    if($LASTEXITCODE){throw 'Launch fixture compile failed'}
+    & "$($test.FullName)\WorkerLaunchFixture.exe"
+    if($LASTEXITCODE){throw 'Unexpected .NET worker arguments'}
+    Assert-CheckResult 'engine' -2146233082
     Assert-CheckResult 'exit' -532462766
     Assert-CheckResult 'slow' 0
     Assert-CheckResult 'late' 0

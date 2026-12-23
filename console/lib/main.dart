@@ -186,7 +186,8 @@ String runtimeCheckMessage(RowData result) {
     5 || 7 => '通信内容校验失败，请确认所有组件来自同一版本',
     6 => '旧版通信超时或中断，请使用新版完整目录',
     8 || 9 => '自检进程未按时结束',
-    10 => '未找到 DiveCueWorker.exe，请完整解压到新目录',
+    10 => '缺少 .NET 10 宿主或工作进程文件，请完整解压到新目录',
+    -2146233082 => '.NET 执行引擎异常，工作进程已退出',
     11 => 'Windows 未能启动工作进程，请检查文件和运行权限',
     12 => '等待连接超过 15 秒，工作进程未连上',
     13 => '已连接，等待首次回复超过 10 秒',
@@ -432,7 +433,7 @@ class _HomeState extends State<Home> {
     if (phase == 'unreachable') return '无法读取本机会话，请检查服务和当前登录用户。';
     if (phase == 'draining') return '停止接收新任务，正在等待当前操作完成。';
     if (phase == 'starting') {
-      return '请核对 Windows 授权窗口。默认进程为 DiveCueHost.exe，测试进程为 DiveCueWorker.exe。';
+      return '请核对 Windows 授权窗口。默认进程为 DiveCueHost.exe，测试进程为包内 net10\\dotnet.exe。';
     }
     if (phase == 'loading') return '正在获取本机状态。';
     if (h['history'] == 'error') {
@@ -1170,7 +1171,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('v0.3.11-beta.2', 11, muted),
+                    txt('v0.3.11-beta.3', 11, muted),
                   ],
                 ),
               ),
@@ -1889,7 +1890,7 @@ class _HomeState extends State<Home> {
   Future<void> startNet10() async {
     if (!await confirm(
           '本次用 .NET 10 启动？',
-          '本次会话的记事本对照和所有派发都会使用测试进程 DiveCueWorker.exe。仍使用 Windows SendInput。请在 UAC 中核对文件名，先用空白记事本对照。退出中转后恢复默认启动方式。',
+          '本次使用包内的 net10\\dotnet.exe 加载 DiveCueWorker.dll。请核对 UAC 路径和 DLL 所在目录。仍使用 Windows SendInput，请先做空白记事本对照。退出中转后恢复默认启动方式。',
           '启动测试进程',
         ) ||
         !mounted ||
@@ -1947,7 +1948,7 @@ class _HomeState extends State<Home> {
               Icons.science_outlined,
               '.NET 10 兼容性测试',
               h['net10Available'] == false
-                  ? '未找到 net10\\DiveCueWorker.exe。请使用包含 .NET 10 的完整测试包。'
+                  ? '未找到完整的 net10 组件。请将测试包完整解压到新目录。'
                   : '尚未读取到本机组件状态，请刷新。',
             ),
           if (h['net10Available'] == true) ...[
@@ -1968,7 +1969,7 @@ class _HomeState extends State<Home> {
               item(
                 Icons.play_circle_outline,
                 '测试派发',
-                '仅本次使用 .NET 10，默认启动方式不变。',
+                '本次由包内 dotnet.exe 启动，默认启动方式不变。',
                 FilledButton(
                   onPressed: changing || checkingRuntime ? null : startNet10,
                   child: const Text('用 .NET 10 启动'),

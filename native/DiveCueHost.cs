@@ -53,10 +53,9 @@ internal static class DiveCueHost {
     }
 #else
     static readonly string TrayPath=Assembly.GetExecutingAssembly().Location;
-    static readonly string WorkerPath=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"net10\DiveCueWorker.exe");
     [STAThread]
     static int Main(string[] args) {
-        if(args.Length==1 && args[0]=="--check-net10")return RuntimeCheck.Run(WorkerPath);
+        if(args.Length==1 && args[0]=="--check-net10")return RuntimeCheck.Run();
         if(!Admin()){
             if(args.Length!=1 || (args[0]!="--tray" && args[0]!="--tray-net10"))return 2;
             bool created;
@@ -161,7 +160,8 @@ internal static class DiveCueHost {
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle h,out uint process);
     static int Target(bool net10) {
-        string run=Guid.NewGuid().ToString("N");
+        Guid sessionId=Guid.NewGuid();
+        string run=sessionId.ToString("N");
         int rc=1;
         Application.EnableVisualStyles();
         using(var tray=new RelayTray(Console.ReadLine(),Emit))
@@ -174,10 +174,10 @@ internal static class DiveCueHost {
                 try {
                     Thread.Sleep(900);
                     var wait=server.BeginWaitForConnection(null,null);
-                    if(net10 && RuntimeCheck.Run(WorkerPath)!=0)throw new BridgeError("net10_failed");
+                    if(net10 && RuntimeCheck.Run()!=0)throw new BridgeError("net10_failed");
                     Emit("UAC_REQUEST");
-                    using(var proc=Process.Start(new ProcessStartInfo{
-                        FileName=net10?WorkerPath:TrayPath,Arguments="--session "+run+" "+Pid,
+                    using(var proc=Process.Start(net10?Net10Worker.StartInfo(true,sessionId):new ProcessStartInfo{
+                        FileName=TrayPath,Arguments="--session "+run+" "+Pid,
                         UseShellExecute=true, Verb="runas", WindowStyle=ProcessWindowStyle.Hidden})){
                         if(!wait.AsyncWaitHandle.WaitOne(net10?15000:8000))throw new TimeoutException();
                         server.EndWaitForConnection(wait);

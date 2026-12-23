@@ -8,6 +8,7 @@ class CheckFixture {
     static int Main(string[] args) {
         if(args.Length!=3 || args[0]!="--check") return 2;
         string mode=File.ReadAllText("scenario.txt").Trim();
+        if(mode=="engine")return unchecked((int)0x80131506);
         if(mode=="exit")return unchecked((int)0xE0434352);
         if(mode=="slow")Thread.Sleep(7200);
         if(mode=="hang")Thread.Sleep(60000);
