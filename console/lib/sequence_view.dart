@@ -323,7 +323,12 @@ class _SequenceViewState extends State<SequenceView> {
       if (mounted) setState(() => message = '已保存到任务库');
       return true;
     } catch (e) {
-      if (mounted) setState(() => message = planError(e));
+      if (mounted) {
+        setState(
+          () => message =
+              '${e is DispatchRejected ? "保存被拒绝" : "保存未确认"} · ${planError(e)}',
+        );
+      }
       return false;
     } finally {
       if (mounted) setState(() => active = false);

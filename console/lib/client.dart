@@ -16,6 +16,11 @@ class DispatchRejected implements Exception {
 
 Exception relayError(String cmd, String stderr) {
   final code = stderr.trim();
+  // Only surface machine codes. Raw stderr can contain user data or paths.
+  final detail = RegExp(r'^RELAY_ERROR ([a-z0-9_]{1,48}(?: [a-z_]{1,48})?)$')
+      .firstMatch(code)
+      ?.group(1);
+  final suffix = detail == null ? '' : '（$detail）';
   if (cmd == 'library' || cmd == 'desktop') {
     final reason = switch (code) {
       'RELAY_ERROR http_400 prompt_too_long' => '参数展开后超过 700 字，请缩短模板或参数。',
@@ -34,20 +39,35 @@ Exception relayError(String cmd, String stderr) {
       'RELAY_ERROR http_409 tool_changed' => '查询配置已变更，请核对工具后重新确认。',
       'RELAY_ERROR http_409 id_conflict' => '任务编号已被占用，请先核对执行记录。',
       'RELAY_ERROR http_422 tool_unavailable' => '查询工具不可用，请检查已保存的配置。',
-      'RELAY_ERROR http_413' => '请求超过 4096 字节，请缩短任务说明或条件。',
+      'RELAY_ERROR http_413' =>
+        cmd == 'library'
+            ? '任务库请求超过 128 KiB，请缩短流程内容。'
+            : '请求超过 4096 字节，请缩短任务说明或条件。',
+      'RELAY_ERROR stdin_truncated' => '任务数据传输中断，未提交。',
+      'RELAY_ERROR invalid_utf8' ||
+      'RELAY_ERROR invalid_length' => '任务编码或长度错误，未提交。',
+      'RELAY_ERROR http_400 invalid_schedule' => '请检查周期、间隔和起止时间。',
+      'RELAY_ERROR http_400 invalid_graph' => '请检查流程节点、分支连线和变量引用。',
       'RELAY_ERROR http_400' ||
       'RELAY_ERROR http_400 invalid_task' => '任务参数无效，请检查输入内容和编排条件。',
       _ => null,
     };
-    if (reason != null) return DispatchRejected(reason);
+    if (reason != null) return DispatchRejected(reason + suffix);
   }
-  return Exception(switch (code) {
-    'RELAY_ERROR http_409' => '队列已变化，请刷新后重试',
-    'RELAY_ERROR http_503' => '服务尚未恢复，请检查执行记录目录',
-    'RELAY_ERROR http_404' => '本次会话中没有这条记录',
-    'RELAY_ERROR timeout' => '等待本机服务响应超时，请核对执行记录',
-    _ => '无法确认操作结果，请刷新后核对',
-  });
+  return Exception(
+    (switch (code) {
+          'RELAY_ERROR http_409' => '队列已变化，请刷新后重试',
+          'RELAY_ERROR http_503' => '服务尚未恢复，请检查执行记录目录',
+          'RELAY_ERROR http_404' => '本次会话中没有这条记录',
+          'RELAY_ERROR timeout' => '等待本机服务响应超时，请核对执行记录',
+          'RELAY_ERROR offline' => '未连接到中转，请刷新后检查服务状态',
+          'RELAY_ERROR ipc_timeout' => '等待本机进程超时，请刷新核对后再操作',
+          'RELAY_ERROR invalid_response' => '中转返回的数据无法解析，请刷新核对',
+          'RELAY_ERROR pipe_error' => '本机进程通信中断，请刷新核对',
+          _ => '无法确认操作结果，请刷新后核对',
+        }) +
+        suffix,
+  );
 }
 
 String? skydiveIssue(RowData data) => switch (data['skydiveStatus']) {
@@ -89,15 +109,41 @@ class RelayClient {
         : studio
         ? ['--studio']
         : cmd.split(' ');
-    final p = await Process.start(
-      local
-          ? (packaged ? '$dir\\node.exe' : 'node.exe')
-          : '$dir\\${studio ? 'RelayTools.exe' : 'relay.exe'}',
-      command,
-      workingDirectory: dir,
-    );
-    final out = p.stdout.transform(utf8.decoder).join();
-    final errors = p.stderr.transform(utf8.decoder).join();
+    final payload = input == null ? null : utf8.encode(jsonEncode(input));
+    if (!studio && payload != null) {
+      if (payload.length > (cmd == 'library' ? 131072 : 4096)) {
+        throw relayError(cmd, 'RELAY_ERROR http_413');
+      }
+      if (!local) command.add(payload.length.toString());
+    }
+    final Process p;
+    try {
+      p = await Process.start(
+        local
+            ? (packaged ? '$dir\\node.exe' : 'node.exe')
+            : '$dir\\${studio ? 'RelayTools.exe' : 'relay.exe'}',
+        command,
+        workingDirectory: dir,
+      );
+    } on ProcessException catch (e) {
+      throw Exception('无法启动本机组件，请检查便携包（start_${e.errorCode}）');
+    }
+    bool expired = false;
+    // Attach handlers before writing. A quick refusal may close stdin early.
+    final result = Future.wait<Object>([
+      p.stdout.transform(utf8.decoder).join(),
+      p.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
+      p.exitCode,
+      () async {
+        try {
+          if (payload != null) p.stdin.add(payload);
+          await p.stdin.close();
+          return true;
+        } on IOException {
+          return false;
+        }
+      }(),
+    ]);
     final timeout = Timer(
       Duration(
         seconds: cmd == 'check-net10'
@@ -106,27 +152,27 @@ class RelayClient {
             ? 25
             : 10,
       ),
-      p.kill,
+      () {
+        expired = true;
+        p.kill();
+      },
     );
     try {
-      if (input != null) p.stdin.add(utf8.encode(jsonEncode(input)));
-      await p.stdin.close();
-      final result = await out;
-      final error = await errors;
-      if (await p.exitCode != 0) {
-        throw relayError(
-          cmd,
-          local
-              ? error
-                    .split('\n')
-                    .firstWhere(
-                      (s) => s.startsWith('RELAY_ERROR '),
-                      orElse: () => error,
-                    )
-              : error,
-        );
+      final response = await result;
+      if (expired) throw relayError(cmd, 'RELAY_ERROR ipc_timeout');
+      final error = response[1] as String;
+      if (response[2] != 0) {
+        final code = error
+            .split('\n')
+            .firstWhere(
+              (s) => s.startsWith('RELAY_ERROR '),
+              orElse: () => 'RELAY_ERROR exit_${response[2]}',
+            );
+        throw relayError(cmd, code);
       }
-      final data = jsonDecode(result) as RowData;
+      if (response[3] != true) throw relayError(cmd, 'RELAY_ERROR pipe_error');
+      final data = jsonDecode(response[0] as String);
+      if (data is! RowData) throw const FormatException();
       if (cmd == 'dashboard') {
         _offline = data['state'] == 'offline';
         if (_offline) {
@@ -141,6 +187,13 @@ class RelayClient {
       }
       if (studio && data['error'] != null) throw Exception(data['error']);
       return data;
+    } on FormatException {
+      throw relayError(cmd, 'RELAY_ERROR invalid_response');
+    } on IOException {
+      throw relayError(
+        cmd,
+        expired ? 'RELAY_ERROR ipc_timeout' : 'RELAY_ERROR pipe_error',
+      );
     } finally {
       timeout.cancel();
     }

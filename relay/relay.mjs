@@ -434,7 +434,8 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
   }
   function control(action,id,recordId){
     if(stopped||draining)return 409;
-    if(action==='quit'){
+    if(action==='quitIfIdle'&&(active||queue.length))return 409;
+    if(action==='quit'||action==='quitIfIdle'){
       draining=true;cancelQueue();
       if(!active)abort('tray_exit');
       return 200;
@@ -586,7 +587,7 @@ export async function start(worker, key=randomBytes(32).toString('hex'), {reside
       j.plan=plan;
       j.priority=plan.policy?.priority??1;
       Object.assign(j.result,{planId:plan.planId,planVersion:plan.version,priority:j.priority});
-      if(wait)j.result.expiresAt=clock()+plan.policy.timeout*1000;
+      if(wait)j.result.expiresAt=Math.min(clock()+plan.policy.timeout*1000,plan.windowEnd??Infinity);
     }
     if(manualEnter)j.result.manualEnter=true;
     if(o.probe==='notepad')j.result.inputProbe=true;

@@ -212,3 +212,18 @@ test('all desktop recordings remain playable and retention removes each indexed 
  record({id:'two',state:'queued'},'local');
  for(const video of clips)assert.equal(existsSync(join(dir,video)),false);
 });
+
+test('update shutdown does not interrupt running or queued work',async t=>{
+ const {req,emit,lines}=await setup(t,{libraryFile:':memory:'});
+ const a=await save(req,{});
+ await req('/trigger',{id:a.id},202,false);
+ await req('/control',{action:'quitIfIdle'},409);
+ const b=await save(req,{policy:wait()});
+ await req('/trigger',{id:b.id},202,false);
+ await req('/control',{action:'quitIfIdle'},409);
+ assert.equal((await req('/health')).queued,1);
+ finish(emit,1);finish(emit,2);
+ assert.equal(lines.length,2);
+ assert.equal((await req('/health')).accepting,true);
+ await req('/control',{action:'quitIfIdle'});
+});

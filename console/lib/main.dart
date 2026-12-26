@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'client.dart';
 import 'sequence.dart';
+import 'update.dart';
 
 part 'studio.dart';
 part 'replay.dart';
@@ -1301,10 +1302,7 @@ class _HomeState extends State<Home> {
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    txt('本机工作区', 13),
-                    txt('v0.3.11', 11, muted),
-                  ],
+                  children: [txt('本机工作区', 13), txt(consoleVersion, 11, muted)],
                 ),
               ),
             ],
@@ -2239,6 +2237,73 @@ class _HomeState extends State<Home> {
     }
   }
 
+  String? updateNote;
+  bool updating = false;
+  Future<void> checkUpdate() async {
+    if (updating || changing) return;
+    setState(() {
+      updating = true;
+      updateNote = '正在检查 GitHub 正式版…';
+    });
+    final updater = PortableUpdate(widget.client);
+    try {
+      final release = await updater.check();
+      if (!mounted) return;
+      final tag = release['tag'] as String;
+      if (!newerStable(tag, consoleVersion)) {
+        updateNote = '当前 $consoleVersion · 暂无更新的正式版（最新 $tag）';
+        return;
+      }
+      updateNote = '可更新到 $tag';
+      final size = (release['size'] / 1048576).toStringAsFixed(1);
+      if (!await confirm(
+            '更新到 $tag？',
+            'Windows x64 · $size MB\n\n将自动下载并核对 SHA-256。确认桌面空闲后退出中转，备份当前目录，再重开控制台。请先保存草稿。任务和录像保留，更新后需重新启动服务。',
+            '下载并安装',
+          ) ||
+          !mounted) {
+        return;
+      }
+      final note = ValueNotifier<String>('正在准备更新…');
+      final navigator = Navigator.of(context);
+      final dialog = showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: Text('更新到 $tag'),
+            content: ValueListenableBuilder<String>(
+              valueListenable: note,
+              builder: (_, value, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(value),
+                  gap(16),
+                  const LinearProgressIndicator(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      try {
+        await updater.install(release, (s) => note.value = s);
+      } finally {
+        if (mounted) navigator.pop();
+        await dialog;
+        note.dispose();
+      }
+    } catch (e) {
+      updateNote = e is Exception && e.toString().startsWith('Exception: ')
+          ? planError(e)
+          : updateError('install');
+    } finally {
+      if (mounted) setState(() => updating = false);
+    }
+  }
+
   List<Widget> settings() => [
     section('运行诊断', txt(status, 13, waiting ? warm : indigo)),
     card(
@@ -2386,6 +2451,16 @@ class _HomeState extends State<Home> {
     card(
       Column(
         children: [
+          item(
+            Icons.system_update_alt_rounded,
+            '版本更新',
+            updateNote ?? '当前 $consoleVersion · 从 GitHub 获取 Windows 正式版',
+            OutlinedButton.icon(
+              onPressed: updating || changing ? null : checkUpdate,
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: Text(updating ? '检查中…' : '检查更新'),
+            ),
+          ),
           if (h.containsKey('desktopRecording'))
             item(
               Icons.screen_share_outlined,

@@ -15,7 +15,7 @@ $runner=$OutDir
 foreach($name in 'RelayConsole.exe','flutter_windows.dll','data'){
     Copy-Item -LiteralPath (Join-Path $runner $name) -Destination $app.FullName -Recurse
 }
-foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico','DiveCueHost.exe','RelayTools.exe','relay.exe','SkydiveRelay.exe','PanelEncoder.exe','BRIDGE-LICENSE.txt'){
+foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico','DiveCueHost.exe','DiveCueUpdate.exe','RelayTools.exe','relay.exe','SkydiveRelay.exe','PanelEncoder.exe','BRIDGE-LICENSE.txt'){
     Copy-Item -LiteralPath (Join-Path $OutDir $name) -Destination $app.FullName
 }
 foreach($name in 'relay.mjs','workflow.mjs','library.mjs','offline.mjs','tray.mjs','history.mjs','history.html','mcp.mjs'){
@@ -46,7 +46,7 @@ $check=New-Item -ItemType Directory -Path (Join-Path $build.FullName 'relocated 
 & tar.exe -xf $zip -C $check.FullName
 Push-Location (Join-Path $check.FullName $folder)
 try{
-    foreach($required in 'LICENSE','BRIDGE-LICENSE.txt','DiveCue.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','docs\media\overview.png','docs\media\debug.png','docs\media\flow.png','docs\media\workflow.gif','ready.ico','busy.ico','error.ico','paused.ico'){
+    foreach($required in 'LICENSE','BRIDGE-LICENSE.txt','DiveCue.exe','DiveCueUpdate.exe','RelayConsole.exe','flutter_windows.dll','data\app.so','data\icudtl.dat','data\flutter_assets\brand.png','docs\media\overview.png','docs\media\debug.png','docs\media\flow.png','docs\media\workflow.gif','ready.ico','busy.ico','error.ico','paused.ico'){
         if(!(Test-Path -LiteralPath $required)){throw "Missing desktop component: $required"}
     }
     if($WithNet10){

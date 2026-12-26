@@ -245,4 +245,95 @@ void main() {
     plan.days.clear();
     expect(plan.valid, false);
   });
+
+  test(
+    'interval preview and round trip preserve start day across midnight',
+    () {
+      final plan = PlanSchedule(null)
+        ..enabled = true
+        ..days = {1}
+        ..interval = true
+        ..start = '23:50'
+        ..end = '00:10';
+      expect(plan.next(DateTime(2026, 12, 21, 23, 55)), DateTime(2026, 12, 22));
+      final saved = PlanSchedule(plan.data);
+      expect(
+        saved.next(DateTime(2026, 12, 22, 0, 5)),
+        DateTime(2026, 12, 22, 0, 10),
+      );
+      expect(
+        saved.next(DateTime(2026, 12, 22, 0, 10)),
+        DateTime(2026, 12, 28, 23, 50),
+      );
+      expect(saved.summary, contains('次日'));
+      saved.end = saved.start;
+      expect(saved.valid, false);
+      expect(saved.next(DateTime.now()), isNull);
+    },
+  );
+  testWidgets(
+    'interval presets, custom minutes and fixed times share one editor',
+    (t) async {
+      final plan = PlanSchedule(null)..enabled = true;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              child: StatefulBuilder(
+                builder: (_, update) =>
+                    SchedulePanel(plan, () => update(() {}), false),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(String label) async {
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+      }
+
+      await tap('间隔循环');
+      await tap('周一至周五');
+      for (final m in [10, 30, 5]) {
+        await tap('$m 分钟');
+        expect(plan.data['schedule']['intervalMinutes'], m);
+        expect(find.text('$m 分钟'), findsOneWidget);
+      }
+      await t.enterText(find.byType(TextField), '0');
+      await t.pumpAndSettle();
+      expect(plan.valid, false);
+      await t.enterText(find.byType(TextField), '17');
+      await t.pumpAndSettle();
+      expect(plan.data['schedule'], {
+        'days': [1, 2, 3, 4, 5],
+        'intervalMinutes': 17,
+        'start': '09:00',
+        'end': '18:00',
+      });
+      await tap('固定时间');
+      expect(plan.data['schedule']['times'], ['09:00']);
+      await tap('间隔循环');
+      expect(plan.minutes, 17);
+      expect(t.takeException(), isNull);
+    },
+  );
+  test('library errors expose codes without raw stderr or unsafe retries', () {
+    expect(
+      planError(relayError('library', 'RELAY_ERROR http_413')),
+      contains('128 KiB'),
+    );
+    expect(
+      planError(relayError('library', 'RELAY_ERROR http_400 invalid_graph')),
+      contains('invalid_graph'),
+    );
+    expect(
+      planError(relayError('library', 'RELAY_ERROR ipc_timeout')),
+      contains('ipc_timeout'),
+    );
+    expect(
+      planError(relayError('library', 'private prompt')),
+      isNot(contains('private')),
+    );
+  });
 }

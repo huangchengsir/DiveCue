@@ -70,7 +70,44 @@ internal static class RelayClient {
         Connect();
         return Http(path,body,"ui");
     }
+    sealed class PayloadException:Exception {
+        internal PayloadException(string code):base(code){}
+    }
+    // Flutter sends the UTF-8 byte count, never the payload, in argv.
+    // Dart's Windows pipe may not signal EOF after a multi-buffer write.
+    // CLI callers that pipe plain JSON still use the bounded EOF protocol.
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern IntPtr GetStdHandle(int handle);
+    static string ReadPayload(string[] args,int limit){
+        int size=limit+1;
+        bool framed=args.Length==2;
+        if(framed){
+            if(!int.TryParse(args[1],System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture,out size)||size<1)
+                throw new PayloadException("invalid_length");
+            if(size>limit)throw new PayloadException("http_413");
+        }
+        var bytes=new byte[size];
+        int used=0;
+        // ConsoleStream waits on the pipe handle before each read. Anonymous
+        // Dart pipes can have buffered data without signalling that wait.
+        using(var handle=new Microsoft.Win32.SafeHandles.SafeFileHandle(GetStdHandle(-10),false))
+        using(var input=new FileStream(handle,FileAccess.Read,4096,false)){
+            while(used<size){
+                int n=input.Read(bytes,used,size-used);
+                if(n==0)break;
+                used+=n;
+            }
+        }
+        if(used>limit)throw new PayloadException("http_413");
+        if(used==0 || (framed&&used!=size))throw new EndOfStreamException();
+        int start=!framed&&used>=3&&bytes[0]==239&&bytes[1]==187&&bytes[2]==191?3:0;
+        return new UTF8Encoding(false,true).GetString(bytes,start,used-start);
+    }
     internal static string ErrorCode(Exception error){
+        if(error is EndOfStreamException)return "stdin_truncated";
+        if(error is DecoderFallbackException)return "invalid_utf8";
+        if(error is PayloadException)return error.Message;
         var web=error as WebException;
         if(web==null)return error is FileNotFoundException || error is DirectoryNotFoundException?"offline":"client_error";
         var response=web.Response as HttpWebResponse;
@@ -263,12 +300,8 @@ internal static class RelayClient {
                 Console.WriteLine(Json.Serialize(data));return 0;
             }
             Connect();
-            if(args.Length==1 && args[0]=="trigger-json"){
-                Console.InputEncoding=new UTF8Encoding(false,true);
-                var payload=new char[4097];
-                int length=Console.In.ReadBlock(payload,0,payload.Length);
-                if(length==0||length==payload.Length)return 2;
-                Console.WriteLine(Http("/trigger",new string(payload,0,length)));return 0;
+            if((args.Length==1||args.Length==2) && args[0]=="trigger-json"){
+                Console.WriteLine(Http("/trigger",ReadPayload(args,4096)));return 0;
             }
             if(args.Length==2 && args[0]=="request" && Regex.IsMatch(args[1],@"\A[a-zA-Z0-9_-]{1,40}\z")){
                 Console.WriteLine(Http("/requests/"+args[1]));return 0;
@@ -276,21 +309,13 @@ internal static class RelayClient {
             if(args.Length==2 && args[0]=="trigger" && Regex.IsMatch(args[1],@"\A[a-f0-9]{24}\z")){
                 Console.WriteLine(Http("/trigger",Json.Serialize(new {id=args[1]})));return 0;
             }
-            if(args.Length==1 && (args[0]=="library" || args[0]=="control")){
-                Console.InputEncoding=new UTF8Encoding(false,true);
-                var data=new char[args[0]=="library"?131073:512];
-                int count=Console.In.ReadBlock(data,0,data.Length);
-                if(count==0||count==data.Length)return 2;
-                Console.WriteLine(Http("/"+args[0],new string(data,0,count)));
+            if((args.Length==1||args.Length==2) && (args[0]=="library" || args[0]=="control")){
+                Console.WriteLine(Http("/"+args[0],ReadPayload(args,args[0]=="library"?131072:4096)));
                 return 0;
             }
             if(args.Length==1 && args[0]=="health"){Console.WriteLine(Http("/health"));return 0;}
-            if(args.Length==1 && (args[0]=="submit-json"||args[0]=="submit-ui"||args[0]=="desktop")){
-                Console.InputEncoding=new UTF8Encoding(false,true);
-                var buffer=new char[4097];
-                int count=Console.In.ReadBlock(buffer,0,buffer.Length);
-                if(count==0 || count>4096)return 2;
-                Console.WriteLine(Http(args[0]=="desktop"?"/desktop":"/tasks",new string(buffer,0,count),args[0]=="submit-ui"?"ui":"mcp"));
+            if((args.Length==1||args.Length==2) && (args[0]=="submit-json"||args[0]=="submit-ui"||args[0]=="desktop")){
+                Console.WriteLine(Http(args[0]=="desktop"?"/desktop":"/tasks",ReadPayload(args,4096),args[0]=="submit-ui"?"ui":"mcp"));
                 return 0;
             }
             if(args.Length==2 && args[0]=="get" && Regex.IsMatch(args[1],@"\A[\w-]{1,40}\z")){

@@ -7,8 +7,12 @@ class PlanSchedule {
     days = rule == null
         ? {...every}
         : (rule['days'] as List).cast<int>().toSet();
+    interval = rule?['intervalMinutes'] != null;
+    minutes = rule?['intervalMinutes'] ?? 5;
+    start = rule?['start'] ?? '09:00';
+    end = rule?['end'] ?? '18:00';
     times =
-        rule == null
+        rule?['times'] == null
               ? <String>[task?['daily'] ?? '09:00']
               : List<String>.from(rule['times'])
           ..sort();
@@ -18,16 +22,43 @@ class PlanSchedule {
   late bool enabled;
   late Set<int> days;
   late List<String> times;
-  bool get valid => !enabled || days.isNotEmpty;
+  late bool interval;
+  late int minutes;
+  late String start, end;
+  static int minuteOf(String value) =>
+      int.parse(value.substring(0, 2)) * 60 + int.parse(value.substring(3));
+  bool get overnight => end.compareTo(start) < 0;
+  int get span => minuteOf(end) - minuteOf(start) + (overnight ? 1440 : 0);
+  String? get issue {
+    if (!enabled) return null;
+    if (days.isEmpty) return '请至少选择一天';
+    if (interval && (minutes < 1 || minutes > 1440)) return '间隔应为 1–1440 分钟';
+    if (interval && start == end) return '开始和结束时间不能相同';
+    return null;
+  }
+
+  bool get valid => issue == null;
   bool get work => days.length == 5 && days.containsAll(weekdays);
   String get frequency => days.length == 7
       ? '每天'
       : work
       ? '周一至周五'
       : '周${(days.toList()..sort()).map((n) => labels[n - 1]).join('、')}';
-  String get summary => '$frequency  ${times.join("、")}';
+  String get summary => interval
+      ? '$frequency  $start–${overnight ? "次日" : ""}$end · 每 $minutes 分钟'
+      : '$frequency  ${times.join("、")}';
   RowData get data {
     if (!enabled) return {};
+    if (interval) {
+      return {
+        'schedule': {
+          'days': days.toList()..sort(),
+          'intervalMinutes': minutes,
+          'start': start,
+          'end': end,
+        },
+      };
+    }
     if (days.length == 7 && times.length == 1) return {'daily': times.single};
     return {
       'schedule': {
@@ -38,15 +69,16 @@ class PlanSchedule {
   }
 
   DateTime? next(DateTime now) {
-    for (int delta = 0; delta <= 14; delta++) {
-      for (final slot in times) {
-        final h = int.parse(slot.substring(0, 2)),
-            m = int.parse(slot.substring(3));
-        final at = DateTime(now.year, now.month, now.day + delta, h, m);
-        if (days.contains(at.weekday) &&
-            at.hour == h &&
-            at.minute == m &&
-            at.isAfter(now)) {
+    if (!enabled || !valid) return null;
+    final first = minuteOf(start);
+    final count = interval ? span ~/ minutes + 1 : times.length;
+    for (int delta = interval && overnight ? -1 : 0; delta <= 14; delta++) {
+      final day = DateTime(now.year, now.month, now.day + delta, 12);
+      if (!days.contains(day.weekday)) continue;
+      for (int i = 0; i < count; i++) {
+        final slot = interval ? first + i * minutes : minuteOf(times[i]);
+        final at = DateTime(now.year, now.month, now.day + delta, 0, slot);
+        if (at.hour * 60 + at.minute == slot % 1440 && at.isAfter(now)) {
           return at;
         }
       }
@@ -84,6 +116,23 @@ class SchedulePanel extends StatelessWidget {
     slots
       ..add(result)
       ..sort();
+    changed();
+  }
+
+  Future<void> pickBound(BuildContext context, bool from) async {
+    final value = await showDialog<String>(
+      context: context,
+      builder: (_) => _TimeDialog(
+        PlanSchedule.minuteOf(from ? plan.start : plan.end),
+        const <String>{},
+      ),
+    );
+    if (value == null || !context.mounted) return;
+    if (from) {
+      plan.start = value;
+    } else {
+      plan.end = value;
+    }
     changed();
   }
 
@@ -197,44 +246,126 @@ class SchedulePanel extends StatelessWidget {
                 ],
               ],
             ),
-            gap(13),
-            Wrap(
-              spacing: 7,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            const Divider(height: 22, color: line),
+            Row(
               children: [
-                for (final time in plan.times)
-                  InputChip(
-                    label: txt(time, 14, indigo, FontWeight.w700),
-                    tooltip: '修改时间',
-                    backgroundColor: Colors.white,
-                    side: const BorderSide(color: line),
-                    onPressed: busy ? null : () => pick(context, time),
-                    deleteIcon: const Icon(
-                      Icons.close_rounded,
-                      size: 15,
-                      color: muted,
-                    ),
-                    deleteButtonTooltipMessage: '删除 $time',
-                    onDeleted: busy || plan.times.length == 1
-                        ? null
-                        : () {
-                            plan.times.remove(time);
-                            changed();
-                          },
+                Expanded(
+                  child: toggle(
+                    '固定时间',
+                    !plan.interval,
+                    () => plan.interval = false,
                   ),
-                if (plan.times.length < 24)
-                  TextButton.icon(
-                    onPressed: busy ? null : () => pick(context),
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('添加时间'),
+                ),
+                gap(6),
+                Expanded(
+                  child: toggle(
+                    '间隔循环',
+                    plan.interval,
+                    () => plan.interval = true,
                   ),
+                ),
+                gap(5),
               ],
             ),
+            gap(10),
+            if (plan.interval) ...[
+              Row(
+                children: [
+                  for (final n in [5, 10, 30]) ...[
+                    Expanded(
+                      child: toggle(
+                        '$n 分钟',
+                        plan.minutes == n,
+                        () => plan.minutes = n,
+                      ),
+                    ),
+                    gap(5),
+                  ],
+                  Expanded(
+                    flex: 2,
+                    child: _MinuteField(plan.minutes, busy, (v) {
+                      plan.minutes = v;
+                      changed();
+                    }),
+                  ),
+                  gap(5),
+                ],
+              ),
+              gap(8),
+              Row(
+                children: [
+                  for (final from in [true, false]) ...[
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: busy ? null : () => pickBound(context, from),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 10,
+                            horizontal: 4,
+                          ),
+                          backgroundColor: Colors.white,
+                          side: const BorderSide(color: line),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text(
+                          from
+                              ? '开始  ${plan.start}'
+                              : '${plan.overnight ? "次日结束" : "结束"}  ${plan.end}',
+                          style: type(13, color: ink, weight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                    gap(5),
+                  ],
+                ],
+              ),
+              if (plan.valid) ...[
+                gap(4),
+                Text(
+                  '每个时段计划 ${plan.span ~/ plan.minutes + 1} 次 · 含结束分钟${plan.overnight ? " · 归开始日" : ""}',
+                  style: type(12, color: muted),
+                ),
+              ],
+            ] else
+              Wrap(
+                spacing: 7,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final time in plan.times)
+                    InputChip(
+                      label: txt(time, 14, indigo, FontWeight.w700),
+                      tooltip: '修改时间',
+                      backgroundColor: Colors.white,
+                      side: const BorderSide(color: line),
+                      onPressed: busy ? null : () => pick(context, time),
+                      deleteIcon: const Icon(
+                        Icons.close_rounded,
+                        size: 15,
+                        color: muted,
+                      ),
+                      deleteButtonTooltipMessage: '删除 $time',
+                      onDeleted: busy || plan.times.length == 1
+                          ? null
+                          : () {
+                              plan.times.remove(time);
+                              changed();
+                            },
+                    ),
+                  if (plan.times.length < 24)
+                    TextButton.icon(
+                      onPressed: busy ? null : () => pick(context),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('添加时间'),
+                    ),
+                ],
+              ),
             const Divider(color: line, height: 18),
             Text(
               at == null
-                  ? '请至少选择一天'
+                  ? plan.issue ?? '暂无可用时间'
                   : '下次执行   ${at.month}月${at.day}日  周${PlanSchedule.labels[at.weekday - 1]}   ${_digits(at.hour)}:${_digits(at.minute)}',
               style: type(
                 13,
@@ -250,6 +381,53 @@ class SchedulePanel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MinuteField extends StatefulWidget {
+  const _MinuteField(this.value, this.busy, this.changed);
+  final int value;
+  final bool busy;
+  final ValueChanged<int> changed;
+  @override
+  State<_MinuteField> createState() => _MinuteFieldState();
+}
+
+class _MinuteFieldState extends State<_MinuteField> {
+  late final controller = TextEditingController(text: widget.value.toString());
+  @override
+  void didUpdateWidget(_MinuteField old) {
+    super.didUpdateWidget(old);
+    if (widget.value != old.value &&
+        (int.tryParse(controller.text) ?? 0) != widget.value) {
+      controller.text = widget.value.toString();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    enabled: !widget.busy,
+    inputFormatters: [
+      FilteringTextInputFormatter.digitsOnly,
+      LengthLimitingTextInputFormatter(4),
+    ],
+    keyboardType: TextInputType.number,
+    onChanged: (v) => widget.changed(int.tryParse(v) ?? 0),
+    style: type(14, color: ink),
+    decoration: const InputDecoration(
+      filled: true,
+      fillColor: Colors.white,
+      isDense: true,
+      labelText: '间隔（分钟）',
+      contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    ),
+  );
 }
 
 class _TimeDialog extends StatefulWidget {

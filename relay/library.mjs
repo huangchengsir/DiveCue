@@ -117,10 +117,12 @@ function validGraph(nodes){
 const graph=z.array(node).min(1).max(24).refine(validGraph);
 const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const unique=items=>new Set(items).size===items.length;
-const schedule=z.strictObject({
-  days:z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(unique),
-  times:z.array(clock).min(1).max(24).refine(unique)
-});
+const days=z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(unique);
+const schedule=z.union([
+  z.strictObject({days,times:z.array(clock).min(1).max(24).refine(unique)}),
+  z.strictObject({days,start:clock,end:clock,intervalMinutes:z.number().int().min(1).max(1440)})
+    .refine(s=>s.start!==s.end)
+]);
 const policy=z.strictObject({busy:z.enum(['wait','skip']),priority:z.number().int().min(0).max(2),timeout:z.number().int().min(1).max(3600)});
 export const verification=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('file'),path:text(500).refine(s=>/^[a-z]:[\\/]/i.test(s)&&!s.slice(2).includes(':'))}),
@@ -142,18 +144,30 @@ const command=z.discriminatedUnion('op',[
 ]);
 export const requestKey=z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/);
 export const trigger=z.strictObject({id,params:argumentsSchema.optional(),requestId:requestKey.optional()});
+const minuteOfDay=s=>Number(s.slice(0,2))*60+Number(s.slice(3));
+function windowEnd(rule,due){
+  if(!rule?.intervalMinutes)return;
+  const d=new Date(due),end=minuteOfDay(rule.end);
+  const tomorrow=d.getHours()*60+d.getMinutes()>end;
+  // Include the last minute, but never start a queued run after the window.
+  return +new Date(d.getFullYear(),d.getMonth(),d.getDate()+Number(tomorrow),0,end+1);
+}
 export function nextTime(rule,now){
   if(!rule)return null;
-  const {days,times}=typeof rule==='string'?{days:null,times:[rule]}:rule;
-  const slots=[...times].sort().map(time=>time.split(':').map(Number));
+  const {days,times,intervalMinutes:step,start,end}=typeof rule==='string'?{times:[rule]}:rule;
+  const slots=times?.map(minuteOfDay).sort((a,b)=>a-b);
+  const overnight=step && end<start;
+  const first=step?minuteOfDay(start):0,last=step?minuteOfDay(end)+(overnight?1440:0):0;
   const d=new Date(now);
-  // Local calendar days, not 24h offsets. Skip a missing DST hour and
-  // schedule only the first occurrence of a repeated wall-clock minute.
-  for(let offset=0;offset<=14;offset++){
-    for(const [hour,minute] of slots){
-      const at=new Date(d.getFullYear(),d.getMonth(),d.getDate()+offset,hour,minute);
-      if(+at>now && (!days||days.includes(at.getDay()||7)) &&
-          at.getHours()===hour && at.getMinutes()===minute)return +at;
+  // Each selected day owns its whole window, including any spill into tomorrow.
+  // Use local calendar minutes and skip nonexistent DST times.
+  for(let offset=overnight?-1:0;offset<=14;offset++){
+    const day=new Date(d.getFullYear(),d.getMonth(),d.getDate()+offset,12);
+    if(days&&!days.includes(day.getDay()||7))continue;
+    for(let i=0;slots?i<slots.length:first+i*step<=last;i++){
+      const slot=slots?slots[i]:first+i*step;
+      const at=new Date(d.getFullYear(),d.getMonth(),d.getDate()+offset,0,slot);
+      if(+at>now && at.getHours()*60+at.getMinutes()===slot%1440)return +at;
     }
   }
   return null;
@@ -319,7 +333,7 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
       return true;
     });
     if(!claim)return bad(409,'plan_changed');
-    const result=launch(task,versions,channel,runId,manualEnter,{planId:row.id,version:row.version,requestId:key,params,debug:options.debug});
+    const result=launch(task,versions,channel,runId,manualEnter,{planId:row.id,version:row.version,requestId:key,params,debug:options.debug,windowEnd:channel==='timer'?windowEnd(task.schedule,row.due):undefined});
     if(result.code>=400){
       atomic(()=>{
         sql('DELETE FROM requests WHERE run=?',runId);
@@ -350,7 +364,14 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
   }
   function handle(body,external=false){
     const parsed=(external?trigger:command).safeParse(body);
-    if(!parsed.success)return bad(400,'invalid_task');
+    if(!parsed.success){
+      if(!external&&body?.op==='save'){
+        const fields=new Set(parsed.error.issues.map(e=>e.path[1]));
+        if(fields.has('schedule'))return bad(400,'invalid_schedule');
+        if(fields.has('nodes'))return bad(400,'invalid_graph');
+      }
+      return bad(400,'invalid_task');
+    }
     const data=parsed.data;
     if(!external&&data.op!=='run')return atomic(()=>edit(data));
     if(offline)return bad(503,'unavailable');

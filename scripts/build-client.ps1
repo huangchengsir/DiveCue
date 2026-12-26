@@ -13,3 +13,5 @@ Copy-Item -LiteralPath "$($out.FullName)\SkydiveRelay.exe" -Destination "$($out.
 if($LASTEXITCODE){throw 'CLI compilation failed'}
 [IO.File]::WriteAllText((Join-Path $out.FullName 'node-path.txt'),(Get-Command node.exe -CommandType Application|Select-Object -First 1).Source)
 [IO.File]::WriteAllText((Join-Path $out.FullName 'source-path.txt'),(Resolve-Path "$PSScriptRoot\..\relay").Path)
+& $compiler @opts /r:System.IO.Compression.dll "/out:$($out.FullName)\DiveCueUpdate.exe" "$PSScriptRoot\..\native\Updater.cs"
+if($LASTEXITCODE){throw 'Updater compilation failed'}
