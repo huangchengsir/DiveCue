@@ -18,6 +18,8 @@ Exception relayError(String cmd, String stderr) {
   final code = stderr.trim();
   if (cmd == 'library' || cmd == 'desktop') {
     final reason = switch (code) {
+      'RELAY_ERROR http_400 prompt_too_long' => '参数展开后超过 700 字，请缩短模板或参数。',
+      'RELAY_ERROR http_400 invalid_params' => '请核对任务参数、默认值及长度。',
       'RELAY_ERROR http_409 plan_changed' => '任务已被修改，请刷新任务库后再试。',
       'RELAY_ERROR http_404 not_found' => '任务已删除，请刷新任务库。',
       'RELAY_ERROR http_503 library_unavailable' => '无法写入本机任务库，请检查磁盘。',
@@ -69,12 +71,28 @@ String? promptError(String text) {
 }
 
 class RelayClient {
+  bool _offline = false;
   String get dir => File(Platform.resolvedExecutable).parent.path;
   Future<RowData> invoke(String cmd, [RowData? input]) async {
     final studio = cmd == 'studio';
-    final command = studio ? ['--studio'] : cmd.split(' ');
+    final local =
+        _offline &&
+        cmd == 'library' &&
+        ['list', 'save', 'delete'].contains(input?['op']);
+    final packaged = File('$dir\\offline.mjs').existsSync();
+    final command = local
+        ? [
+            packaged
+                ? '$dir\\offline.mjs'
+                : File('$dir\\..\\..\\relay\\offline.mjs').absolute.path,
+          ]
+        : studio
+        ? ['--studio']
+        : cmd.split(' ');
     final p = await Process.start(
-      '$dir\\${studio ? 'RelayTools.exe' : 'relay.exe'}',
+      local
+          ? (packaged ? '$dir\\node.exe' : 'node.exe')
+          : '$dir\\${studio ? 'RelayTools.exe' : 'relay.exe'}',
       command,
       workingDirectory: dir,
     );
@@ -96,9 +114,31 @@ class RelayClient {
       final result = await out;
       final error = await errors;
       if (await p.exitCode != 0) {
-        throw relayError(cmd, error);
+        throw relayError(
+          cmd,
+          local
+              ? error
+                    .split('\n')
+                    .firstWhere(
+                      (s) => s.startsWith('RELAY_ERROR '),
+                      orElse: () => error,
+                    )
+              : error,
+        );
       }
       final data = jsonDecode(result) as RowData;
+      if (cmd == 'dashboard') {
+        _offline = data['state'] == 'offline';
+        if (_offline) {
+          data.addAll({
+            'offlineEditor': true,
+            'library': true,
+            'desktopApps': ['auto', 'msedge'],
+            'desktopVideo': true,
+            'taskVideo': true,
+          });
+        }
+      }
       if (studio && data['error'] != null) throw Exception(data['error']);
       return data;
     } finally {

@@ -14,6 +14,7 @@ import 'sequence.dart';
 part 'studio.dart';
 part 'replay.dart';
 part 'library.dart';
+part 'parameters.dart';
 part 'schedule.dart';
 part 'choices.dart';
 part 'sequence_view.dart';
@@ -83,6 +84,9 @@ const failures = {
   'window_unavailable': '请恢复目标窗口',
   'history_write_failed': '执行记录写入失败',
   'timeout': '等待窗口回执超时',
+  'queue_expired': '已超过最长等待时间，未派发',
+  'verification_failed': '结果验证未通过，请检查后恢复派发',
+  'invalid_params': '参数校验未通过',
   'draft_present': 'Skydive 中已有草稿，可在「连接与设置」核对清理',
   'tool_changed': '接口配置已更改',
   'tool_failed': '接口查询失败',
@@ -607,6 +611,12 @@ class _HomeState extends State<Home> {
       !blocked &&
       h['accepting'] != false &&
       h['sessionDisconnected'] != true;
+  bool get canQueue =>
+      h['canQueue'] == true &&
+      available &&
+      !waiting &&
+      !blocked &&
+      h['sessionDisconnected'] != true;
   bool get hasLibrary => h['library'] == true;
   void editPlan(RowData row) {
     if (row['task']['nodes'] != null) {
@@ -623,6 +633,7 @@ class _HomeState extends State<Home> {
       MaterialPageRoute(
         builder: (_) => SequenceView(
           draft: flowDraft,
+          offline: h['offlineEditor'] == true,
           client: widget.client,
           desktop:
               (h['desktopApps'] as List? ?? const []).contains('auto') &&
@@ -788,6 +799,13 @@ class _HomeState extends State<Home> {
             bool dispatched = false;
             try {
               if (useLibrary) {
+                final params = run
+                    ? await askParams(ctx, options.data(prompt))
+                    : <String, dynamic>{};
+                if (!ctx.mounted || params == null) {
+                  if (ctx.mounted) update(() => busy = false);
+                  return;
+                }
                 row = await savePlan(widget.client, {
                   ...spec,
                   ...options.data(prompt.trim()),
@@ -798,7 +816,7 @@ class _HomeState extends State<Home> {
                 }, row);
                 if (run) {
                   dispatched = true;
-                  await runPlan(widget.client, row!);
+                  await runPlan(widget.client, row!, params);
                 }
               } else {
                 dispatched = true;
@@ -825,7 +843,11 @@ class _HomeState extends State<Home> {
             }
           }
 
-          final valid = !busy && issue() == null && options.valid;
+          final reference = useLibrary
+              ? referenceIssue([prompt], options.parameters)
+              : null;
+          final valid =
+              !busy && issue() == null && options.valid && reference == null;
           return PopScope(
             canPop: !busy,
             child: AlertDialog(
@@ -855,6 +877,16 @@ class _HomeState extends State<Home> {
                                   automatic ? prompt : '',
                                 );
                                 if (!c.mounted || newFlow == null) return;
+                                if (newFlow!.parameters.isEmpty &&
+                                    definitionsIssue(
+                                          options.parameters,
+                                          false,
+                                        ) ==
+                                        null) {
+                                  newFlow!.parameters = parameterCopy({
+                                    'parameters': options.parameters,
+                                  });
+                                }
                               }
                               multi = true;
                               Navigator.pop(c);
@@ -940,6 +972,8 @@ class _HomeState extends State<Home> {
                     if (useLibrary) ...[
                       const Divider(height: 26),
                       options.fields(changed, busy),
+                      if (reference != null)
+                        Text(reference, style: type(12, color: warm)),
                     ] else
                       Text(
                         '当前中转版本仅支持单次派发，请从托盘退出旧版后启动新版以保存任务。',
@@ -961,12 +995,14 @@ class _HomeState extends State<Home> {
                     child: const Text('仅保存'),
                   ),
                 FilledButton(
-                  onPressed: valid && canDispatch ? () => submit(true) : null,
+                  onPressed: valid && (canDispatch || options.wait && canQueue)
+                      ? () => submit(true)
+                      : null,
                   child: Text(
                     busy
                         ? '正在处理'
                         : useLibrary
-                        ? '保存并执行'
+                        ? (!canDispatch && canQueue ? '保存并排队' : '保存并执行')
                         : '交给 Skydive 执行',
                   ),
                 ),
@@ -1099,6 +1135,8 @@ class _HomeState extends State<Home> {
                                     key: ValueKey(libraryRevision),
                                     client: widget.client,
                                     ready: canDispatch,
+                                    queueable: canQueue,
+                                    offline: h['offlineEditor'] == true,
                                     edit: editPlan,
                                     history: (id) {
                                       go(2);
@@ -1265,7 +1303,7 @@ class _HomeState extends State<Home> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     txt('本机工作区', 13),
-                    txt('v0.3.11-beta.4', 11, muted),
+                    txt('v0.3.11', 11, muted),
                   ],
                 ),
               ),
@@ -1481,7 +1519,11 @@ class _HomeState extends State<Home> {
   Widget queueRow(RowData r) => ListTile(
     title: txt(r['id']),
     subtitle: txt(
-      r['stepCount'] != null ? '${r['stepCount']} 步查询' : '历史任务',
+      r['expiresAt'] != null
+          ? '${const ["低", "普通", "高"][r["priority"] ?? 1]}优先级 · ${timeOf(r["expiresAt"])} 前开始'
+          : r['stepCount'] != null
+          ? '${r['stepCount']} 步查询'
+          : '历史任务',
       12,
       muted,
     ),
@@ -1513,6 +1555,7 @@ class _HomeState extends State<Home> {
     final fields = [
       row['id'],
       row['channel'] ?? '本机',
+      row['planId'] ?? '',
       row['tool'],
       labels[row['state']],
       row['reason'],
@@ -1819,7 +1862,11 @@ class _HomeState extends State<Home> {
                 ] else if (r['action'] == 'desktop') ...[
                   Text(
                     inputDiagnostic(r) ??
-                        (r['reason'] == 'local_complete'
+                        (r['source'] == 'file' && r['state'] == 'verified'
+                            ? '已确认目标文件新增或修改。'
+                            : r['source'] == 'api' && r['state'] == 'verified'
+                            ? '查询结果与预期值一致。'
+                            : r['reason'] == 'local_complete'
                             ? '流程已在本机完成，未操作桌面。'
                             : r['state'] == 'verified'
                             ? '窗口中新出现了预期文字。请在网站核对实际操作结果。'
@@ -1938,7 +1985,24 @@ class _HomeState extends State<Home> {
               },
               child: const Text('复制回答'),
             ),
-          if (validClip(r['video']))
+          if (r['clips'] is List)
+            PopupMenuButton<String>(
+              tooltip: '分段录像',
+              onSelected: (clip) => openReplay(c, {...r, 'video': clip}),
+              itemBuilder: (_) => [
+                for (final e in (r['clips'] as List).reversed.indexed)
+                  if (validClip(e.$2))
+                    PopupMenuItem(
+                      value: e.$2,
+                      child: Text('播放第 ${e.$1 + 1} 段'),
+                    ),
+              ],
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text('分段录像'),
+              ),
+            )
+          else if (validClip(r['video']))
             TextButton.icon(
               onPressed: () => openReplay(c, r),
               icon: const Icon(Icons.play_circle_outline, size: 18),

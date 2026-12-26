@@ -64,29 +64,33 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     publishIndex(file);
   }
   const removed=[];
+  const clips=row=>[...new Set([row.video,...(row.clips??[])].filter(v=>clip.test(v)))];
   function flush(){
-    removed.push(...rows.splice(limit));
+    for(const r of rows.splice(limit))for(const video of clips(r))removed.push({video});
     let remaining=maxBytes;
     const cutoff=Date.now()-maxAgeMs;
     // Newest first. Only files explicitly owned by indexed jobs are eligible.
     for(const row of rows){
-      if(!clip.test(row.video))continue;
+      const kept=[];
+      for(const video of clips(row)){
       let size;
-      try{size=statSync(join(root,row.video)).size;}
+      try{size=statSync(join(root,video)).size;}
       catch(e){
         if(e.code!=='ENOENT')throw e;
-        delete row.video;row.recording='missing';continue;
+        row.recording='missing';continue;
       }
       if(row.created<cutoff || size>remaining){
-        removed.push({video:row.video});
-        delete row.video;row.recording='expired';
-      }else remaining-=size;
+        removed.push({video});row.recording='expired';
+      }else {remaining-=size;kept.push(video)}
+      }
+      if(kept.length)row.video=kept[0];else delete row.video;
+      if(kept.length>1)row.clips=kept;else delete row.clips;
     }
     save(json,JSON.stringify(rows));
     save(index,renderHistory(rows));
     for(let i=removed.length-1;i>=0;i--){
       const row=removed[i];
-      if(clip.test(row.video)&&!rows.some(r=>r.video===row.video)){
+      if(clip.test(row.video)&&!rows.some(r=>clips(r).includes(row.video))){
         try{unlinkSync(join(root,row.video));}catch(e){if(e.code!=='ENOENT')continue;}
       }
       removed.splice(i,1);
@@ -99,6 +103,7 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     if(result.state==='queued'){
       result.recordId=randomUUID();
       row={key:result.recordId,id:result.id,action:result.action,channel,created:at,events:[]};
+      if(result.planId){row.planId=result.planId;row.planVersion=result.planVersion;}
       rows.unshift(row);
     }else row=rows.find(r=>r.key===result.recordId);
     if(!row)throw Error('history_record_missing');
@@ -117,10 +122,14 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     if(result.processInfo)row.processInfo=result.processInfo;
     if(['framework','net10'].includes(result.workerRuntime))row.workerRuntime=result.workerRuntime;
     if(result.workerPid)row.workerPid=result.workerPid;
+    if(result.source)row.source=result.source;
     row.elapsedMs=result.elapsedMs;
     row.reason=result.reason??result.bridgeState;
     if(clip.test(result.recording)){
-      if(existsSync(join(root,result.recording)))row.video=result.recording;
+      if(existsSync(join(root,result.recording))){
+        if(row.video&&row.video!==result.recording)row.clips=[...new Set([result.recording,...clips(row)])];
+        row.video=result.recording;
+      }
       else row.recording='missing';
     }
     else if(result.recording==='failed'||result.recording==='off')row.recording=result.recording;

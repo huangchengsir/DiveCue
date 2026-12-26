@@ -115,7 +115,7 @@ test('real stdio process advertises tools; missing session fails without launch'
     args:[fileURLToPath(new URL('../relay/mcp.mjs',import.meta.url))],
     env:{LOCALAPPDATA:fileURLToPath(new URL('./missing-session',import.meta.url))}});
   await client.connect(adapter);t.after(()=>client.close());
-  assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name).sort(),['relay_get','relay_health','relay_trigger']);
+  assert.deepEqual((await client.listTools()).tools.map(tool=>tool.name).sort(),['relay_get','relay_health','relay_request','relay_trigger']);
   const r=await client.callTool({name:'relay_get',arguments:{id:'missing_fixture_0359'}});
   assert.equal(r.isError,true);
 });

@@ -1,6 +1,8 @@
+import 'dart:convert';
+
 import 'client.dart';
 
-enum FlowKind { input, condition, desktop }
+enum FlowKind { input, condition, desktop, wait, transform, verify, output }
 
 enum Comparison {
   equals('等于'),
@@ -64,6 +66,10 @@ class FlowNode {
     this.kind,
     this.name, {
     this.prompt = '',
+    this.expected = '',
+    this.transform = 'format',
+    this.field = '',
+    this.breakpoint = false,
     this.tool,
     this.input,
     this.next,
@@ -75,21 +81,28 @@ class FlowNode {
   }) : rules = rules ?? [];
   final int id;
   final FlowKind kind;
-  String name, prompt, sample;
+  String name, prompt, sample, expected, transform, field;
+  bool breakpoint;
+  bool get terminal => kind == FlowKind.output;
+  bool get fork => branch || tool != null;
   String? tool;
   int? input, next, otherwise;
   bool all, exact;
   final List<FlowRule> rules;
   bool get desktop => kind == FlowKind.desktop;
-  bool get branch => kind == FlowKind.condition;
+  bool get branch => kind == FlowKind.condition || kind == FlowKind.verify;
   String get title => name.trim().isEmpty ? '未命名节点' : name.trim();
   String get label => '#$id · $title';
   Iterable<int> get targets => <int>{?next, ?otherwise};
-  FlowNode copy() => FlowNode(
-    id,
+  FlowNode copy([int? newId]) => FlowNode(
+    newId ?? id,
     kind,
     name,
     prompt: prompt,
+    expected: expected,
+    transform: transform,
+    field: field,
+    breakpoint: breakpoint,
     tool: tool,
     input: input,
     next: next,
@@ -188,7 +201,7 @@ class TaskFlow {
         .where(
           (n) =>
               n.id != id &&
-              n.kind == FlowKind.input &&
+              (n.kind == FlowKind.input || n.kind == FlowKind.transform) &&
               !reach(entry, omit: n.id).contains(id),
         )
         .toList();
@@ -209,8 +222,21 @@ class TaskFlow {
         if (find(target) == null) return issue('目标不存在');
         if (!canLink(n.id, target)) return issue('不支持循环');
       }
-      if (!n.branch && n.otherwise != null) return issue('只有条件节点可分支');
+      if (!n.fork && n.otherwise != null) return issue('只有条件节点可分支');
       final allowed = sources(n.id).map((s) => s.id).toSet();
+      if (n.terminal && n.next != null) return issue('输出后不能连线');
+      if (n.kind == FlowKind.wait &&
+          !RegExp(r'^(?:[1-9]\d?|[12]\d\d|300)$').hasMatch(n.prompt)) {
+        return issue('等待时间限 1–300 秒');
+      }
+      if (n.transform == 'json' && n.field.trim().isEmpty) {
+        return issue('请输入 JSON 字段路径');
+      }
+      for (final m in RegExp(r'\{\{#([^{}]*)\}\}').allMatches(n.prompt)) {
+        if (!allowed.contains(int.tryParse(m[1]!))) {
+          return issue('只能引用每条路径都经过的上游数据');
+        }
+      }
       if (n.input != null &&
           (n.kind != FlowKind.input ||
               n.tool == null ||
@@ -219,7 +245,11 @@ class TaskFlow {
       }
       if (n.branch) {
         if (n.rules.isEmpty || n.rules.length > 8) return issue('需要 1 至 8 条规则');
-        if (n.next == null && n.otherwise == null) return issue('请至少连接一个分支');
+        if (n.kind == FlowKind.condition &&
+            n.next == null &&
+            n.otherwise == null) {
+          return issue('请至少连接一个分支');
+        }
         for (final r in n.rules) {
           if (!allowed.contains(r.source)) {
             return issue('条件来源必须是每条上游路径都经过的数据节点');
@@ -231,7 +261,7 @@ class TaskFlow {
           }
         }
       } else if (n.desktop) {
-        if (n.next != null) return issue('桌面执行结束后需要核对，不能继续连线');
+        if (n.expected.length > 160) return issue('窗口验证文字过长');
         if (n.prompt.trim().isEmpty ||
             n.prompt.length > 700 ||
             RegExp(r'[\p{Cc}\p{Cf}]', unicode: true).hasMatch(n.prompt)) {
@@ -243,6 +273,7 @@ class TaskFlow {
         return issue('请输入单行数据或查询参数');
       } else if (n.tool != null &&
           n.input == null &&
+          !RegExp(r'^\{\{[^{}]+\}\}$').hasMatch(n.prompt) &&
           !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(n.prompt)) {
         return issue('查询参数限 1 至 64 个字母、数字、下划线或短横线');
       }
@@ -265,6 +296,8 @@ class Sequence {
     required this.event,
     required this.screen,
     this.row,
+    this.params = const {},
+    this.debug = false,
     this.interval = const Duration(milliseconds: 800),
   }) : flow = TaskFlow(plan.nodes.map((n) => n.copy()).toList());
   final RelayClient client;
@@ -272,6 +305,24 @@ class Sequence {
   final StepEvent event;
   final bool screen;
   final RowData? row;
+  final RowData params;
+  final bool debug;
+  String? runId, recordId;
+  bool queued = false;
+  int? breakpoint;
+  Future<void> control(bool resume) async {
+    if (runId == null) throw StateError('等待接单');
+    await client.invoke('control', {
+      'action': resume
+          ? 'continueFlow'
+          : queued
+          ? 'cancel'
+          : 'stopFlow',
+      'id': runId,
+      'recordId': recordId,
+    });
+  }
+
   final Duration interval;
   bool stopped = false, _started = false;
   Future<String> run({bool preview = false}) async {
@@ -299,6 +350,10 @@ class Sequence {
         }
         final pass = node.all ? checks.every((v) => v) : checks.any((v) => v);
         current = pass ? node.next : node.otherwise;
+        if (!pass && node.kind == FlowKind.verify && current == null) {
+          event(node.id, '验证失败', '', null);
+          return '验证失败，已停止';
+        }
         event(
           node.id,
           pass ? '满足' : '不满足',
@@ -310,14 +365,21 @@ class Sequence {
         );
         continue;
       }
-      answers[node.id] = node.sample.isEmpty && node.tool == null
-          ? node.prompt
-          : node.sample;
+      try {
+        answers[node.id] = previewValue(node, params, answers);
+      } on FormatException catch (e) {
+        event(node.id, '预演失败', '', e.message);
+        return e.message;
+      }
       event(
         node.id,
-        node.desktop ? '模拟终点' : '模拟数据',
+        node.desktop
+            ? (node.next == null ? '模拟终点' : '模拟操作')
+            : node.terminal
+            ? '输出'
+            : '模拟数据',
         '',
-        node.desktop ? node.prompt : answers[node.id],
+        answers[node.id],
       );
     }
     for (final n in flow.nodes) {
@@ -331,8 +393,9 @@ class Sequence {
     final health = await client.invoke('dashboard');
     if (health['sessionDisconnected'] == true) return 'Windows 桌面会话已断开';
     if (health['state'] != 'ready' ||
-        health['active'] != null ||
-        health['queued'] != 0 ||
+        ((health['active'] != null || health['queued'] != 0) &&
+            !(row?['task']?['policy']?['busy'] == 'wait' &&
+                health['canQueue'] == true)) ||
         skydiveIssue(health) != null) {
       return '中转尚未就绪或桌面忙';
     }
@@ -341,18 +404,27 @@ class Sequence {
     try {
       var result = await client.invoke('library', {
         'op': 'run',
+        if (params.isNotEmpty) 'params': params,
+        if (debug) 'debug': true,
         'id': row!['id'],
         'version': row!['version'],
       });
       final id = result['id'], key = result['recordId'];
       if (id == null || key == null) throw StateError('缺少回执');
+      runId = id;
+      recordId = key;
       final timer = Stopwatch()..start();
       final visited = <int>{};
       while (!stopped) {
         if (result['id'] != id || result['recordId'] != key) {
           throw StateError('回执不匹配');
         }
-        for (final s in result['steps'] as List? ?? []) {
+        queued = result['state'] == 'queued';
+        breakpoint = result['breakpoint'];
+        final latest = <String, dynamic>{
+          for (final s in result['steps'] as List? ?? []) s['name']: s,
+        };
+        for (final s in latest.values) {
           final i = int.tryParse(s['name'].toString().replaceFirst('#', ''));
           if (i == null) continue;
           visited.add(i);
@@ -364,6 +436,8 @@ class Sequence {
                   'matched': '满足',
                   'unmatched': '不满足',
                   'running': '执行中',
+                  'waiting': '等待中',
+                  'breakpoint': '断点暂停',
                   'review': '待核对',
                   'verified': '已核验',
                   'failed': '失败',
@@ -371,7 +445,12 @@ class Sequence {
                 }[state] ??
                 state,
             id,
-            s['error'],
+            [
+              if (s['error'] != null) s['error'],
+              if (s['elapsedMs'] != null) "${s['elapsedMs']} ms",
+              if (flow.find(i)?.terminal == true && result['output'] != null)
+                result['output']['value'],
+            ].join('  ·  '),
           );
         }
         if (!['running', 'queued'].contains(result['state'])) {
@@ -386,7 +465,7 @@ class Sequence {
               '任务停止 · ${result["reason"] ?? result["bridgeState"] ?? result["state"]}，请查看执行记录',
           };
         }
-        if (timer.elapsed.inMinutes >= 10) break;
+        if (timer.elapsed.inHours >= 4) break;
         await Future<void>.delayed(interval);
         if (stopped) break;
         result = await client.invoke('get $id');
@@ -397,5 +476,49 @@ class Sequence {
     } catch (_) {
       return '回执未确认，请核对执行记录，不自动重发';
     }
+  }
+}
+
+String previewValue(FlowNode node, RowData params, Map<int, String> answers) {
+  if (node.tool != null) return node.sample;
+  final raw = node.kind == FlowKind.input && node.sample.isNotEmpty
+      ? node.sample
+      : node.prompt;
+  final value = raw.replaceAllMapped(RegExp(r'\{\{([^{}]+)\}\}'), (m) {
+    final k = m[1]!;
+    final v = k.startsWith('#')
+        ? answers[int.tryParse(k.substring(1))]
+        : params[k];
+    if (v == null) throw FormatException('缺少数据 $k，请先配置参数或上游样本');
+    return v.toString();
+  });
+  if (node.kind != FlowKind.transform) return value;
+  switch (node.transform) {
+    case 'date':
+      return DateTime.now().toUtc().toIso8601String().substring(0, 10);
+    case 'upper':
+      return value.toUpperCase();
+    case 'lower':
+      return value.toLowerCase();
+    case 'trim':
+      return value.trim();
+    case 'json':
+      dynamic data = jsonDecode(value);
+      for (final key in node.field.split('.')) {
+        final i = int.tryParse(key);
+        if (data is Map) {
+          data = data[key];
+        } else if (data is List && i != null && i >= 0 && i < data.length) {
+          data = data[i];
+        } else {
+          throw const FormatException('找不到 JSON 字段');
+        }
+      }
+      if (data is! String && data is! num && data is! bool) {
+        throw const FormatException('字段应为单个值');
+      }
+      return data.toString();
+    default:
+      return value;
   }
 }

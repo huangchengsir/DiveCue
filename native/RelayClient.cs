@@ -263,6 +263,16 @@ internal static class RelayClient {
                 Console.WriteLine(Json.Serialize(data));return 0;
             }
             Connect();
+            if(args.Length==1 && args[0]=="trigger-json"){
+                Console.InputEncoding=new UTF8Encoding(false,true);
+                var payload=new char[4097];
+                int length=Console.In.ReadBlock(payload,0,payload.Length);
+                if(length==0||length==payload.Length)return 2;
+                Console.WriteLine(Http("/trigger",new string(payload,0,length)));return 0;
+            }
+            if(args.Length==2 && args[0]=="request" && Regex.IsMatch(args[1],@"\A[a-zA-Z0-9_-]{1,40}\z")){
+                Console.WriteLine(Http("/requests/"+args[1]));return 0;
+            }
             if(args.Length==2 && args[0]=="trigger" && Regex.IsMatch(args[1],@"\A[a-f0-9]{24}\z")){
                 Console.WriteLine(Http("/trigger",Json.Serialize(new {id=args[1]})));return 0;
             }

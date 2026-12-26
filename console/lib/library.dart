@@ -32,18 +32,60 @@ class PlanOptions {
     final task = row?['task'];
     name = task?['name'] ?? '';
     schedule = PlanSchedule(task);
+    parameters = parameterCopy(task);
     external = task?['external'] == true;
+    final policy = task?['policy'];
+    wait = policy?['busy'] == 'wait';
+    timeout = (policy?['timeout'] ?? 300).toString();
+    priority = policy?['priority'] ?? 1;
+    final v = task?['verify'];
+    check = v?['type'] ?? 'none';
+    path = v?['path'] ?? '';
+    tool = v?['tool'] ?? '';
+    value = v?['value'] ?? '';
+    equals = v?['equals'] ?? '';
   }
+  late List<RowData> parameters;
   late String name;
   late bool external;
   late final PlanSchedule schedule;
-  bool get valid => schedule.valid;
+  late bool wait;
+  late int priority;
+  late String timeout, check, path, tool, value, equals;
+  static const checks = {
+    'none': '不附加验证',
+    'file': '文件新增或修改',
+    'api': 'GET 字段等于预期值',
+  };
+  static const priorities = ['低', '普通', '高'];
+  bool get valid =>
+      definitionsIssue(parameters, schedule.enabled) == null &&
+      schedule.valid &&
+      (!wait ||
+          (int.tryParse(timeout) ?? 0) >= 1 &&
+              (int.tryParse(timeout) ?? 0) <= 3600) &&
+      (check == 'none' ||
+          (check == 'file'
+              ? RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path)
+              : RegExp(r'^[a-z][a-z0-9_-]{0,31}$').hasMatch(tool) &&
+                    RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(value) &&
+                    equals.trim().isNotEmpty));
   RowData data(String fallback) => {
     'name': name.trim().isEmpty
         ? String.fromCharCodes(fallback.runes.take(28))
         : name.trim(),
     'external': external,
+    if (parameters.isNotEmpty) 'parameters': parameters,
     ...schedule.data,
+    if (wait)
+      'policy': {
+        'busy': 'wait',
+        'priority': priority,
+        'timeout': int.parse(timeout),
+      },
+    if (check == 'file') 'verify': {'type': 'file', 'path': path},
+    if (check == 'api')
+      'verify': {'type': 'api', 'tool': tool, 'value': value, 'equals': equals},
   };
   Widget fields(VoidCallback changed, bool busy) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -63,6 +105,7 @@ class PlanOptions {
         ),
       ),
       gap(8),
+      parameterEditor(parameters, schedule.enabled, busy, changed),
       SchedulePanel(schedule, changed, busy),
       gap(5),
       SwitchListTile(
@@ -79,6 +122,121 @@ class PlanOptions {
                 external = v;
                 changed();
               },
+      ),
+      ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        leading: const Icon(Icons.tune_rounded, color: indigo, size: 19),
+        title: txt('运行策略与结果验证', 14, ink, FontWeight.w600),
+        subtitle: Text(
+          '${wait ? "忙时排队 · 最多 $timeout 秒" : "忙时跳过"}  ·  ${checks[check]}',
+          style: type(12, color: muted),
+        ),
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: txt('桌面忙时排队'),
+            subtitle: const Text('仅限不同任务。中转退出不补跑，等待超时自动取消。'),
+            value: wait,
+            onChanged: busy
+                ? null
+                : (v) {
+                    wait = v;
+                    changed();
+                  },
+          ),
+          if (wait) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: StudioChoice(
+                    label: '优先级',
+                    current: priorities[priority],
+                    options: priorities,
+                    select: busy
+                        ? null
+                        : (v) {
+                            priority = priorities.indexOf(v);
+                            changed();
+                          },
+                  ),
+                ),
+                gap(12),
+                Expanded(
+                  child: TextFormField(
+                    initialValue: timeout,
+                    enabled: !busy,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: '等待秒数 · 1–3600',
+                    ),
+                    onChanged: (v) {
+                      timeout = v;
+                      changed();
+                    },
+                  ),
+                ),
+              ],
+            ),
+            gap(12),
+          ],
+          StudioChoice(
+            label: '完成后核对',
+            current: checks[check]!,
+            options: checks.values.toList(),
+            select: busy
+                ? null
+                : (v) {
+                    check = checks.keys.firstWhere((k) => checks[k] == v);
+                    changed();
+                  },
+          ),
+          if (check == 'file') ...[
+            gap(12),
+            TextFormField(
+              key: const ValueKey('file'),
+              initialValue: path,
+              enabled: !busy,
+              decoration: const InputDecoration(
+                labelText: '本机文件绝对路径',
+                hintText: r'C:\Reports\today.csv',
+              ),
+              onChanged: (v) {
+                path = v;
+                changed();
+              },
+            ),
+          ],
+          if (check == 'api') ...[
+            for (final f in [
+              ('已保存 GET 工具名', tool),
+              ('查询参数', value),
+              ('预期字段值', equals),
+            ]) ...[
+              gap(10),
+              TextFormField(
+                key: ValueKey(f.$1),
+                initialValue: f.$2,
+                enabled: !busy,
+                decoration: InputDecoration(labelText: f.$1),
+                onChanged: (v) {
+                  if (f.$1 == '已保存 GET 工具名') {
+                    tool = v;
+                  } else if (f.$1 == '查询参数') {
+                    value = v;
+                  } else {
+                    equals = v;
+                  }
+                  changed();
+                },
+              ),
+            ],
+          ],
+          if (check != 'none')
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: txt('未通过时暂停派发，保留回执，不自动重试。', 12, warm),
+            ),
+        ],
       ),
       Text('任务内容保存在本机 SQLite，请勿填写密码或密钥。', style: type(12, color: muted)),
     ],
@@ -104,21 +262,29 @@ Future<RowData> savePlan(
 String planError(Object e) => e is DispatchRejected
     ? e.message
     : e.toString().replaceFirst('Exception: ', '');
-Future<RowData> runPlan(RelayClient client, RowData row) => client.invoke(
-  'library',
-  {'op': 'run', 'id': row['id'], 'version': row['version']},
-);
+Future<RowData> runPlan(
+  RelayClient client,
+  RowData row, [
+  RowData params = const {},
+]) => client.invoke('library', {
+  'op': 'run',
+  if (params.isNotEmpty) 'params': params,
+  'id': row['id'],
+  'version': row['version'],
+});
 
 class TaskLibrary extends StatefulWidget {
   const TaskLibrary({
     super.key,
     required this.client,
     required this.ready,
+    this.queueable = false,
+    this.offline = false,
     required this.edit,
     required this.history,
   });
   final RelayClient client;
-  final bool ready;
+  final bool ready, queueable, offline;
   final ValueChanged<RowData> edit;
   final ValueChanged<String> history;
   @override
@@ -217,7 +383,9 @@ class _TaskLibraryState extends State<TaskLibrary> {
         });
         toast('任务已删除');
       } else {
-        final result = await runPlan(widget.client, row);
+        final values = await askParams(context, row['task']);
+        if (!mounted || values == null) return;
+        final result = await runPlan(widget.client, row, values);
         toast('中转已接单  ${result["id"]}');
       }
     } catch (e) {
@@ -238,7 +406,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
         children: [
           Expanded(
             child: Text(
-              '已保存  ${items?.length ?? 0}    ·    关闭控制台后，托盘仍可按计划运行',
+              '已保存  ${items?.length ?? 0}    ·    ${widget.offline ? "离线编辑 · 启动服务后执行" : "关闭控制台后，托盘仍可按计划运行"}',
               style: type(13, color: muted),
             ),
           ),
@@ -284,6 +452,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
             }[state] ??
             state ??
             '尚未执行');
+    final deferred = task['policy']?['busy'] == 'wait';
     final locked = busy || ['running', 'queued'].contains(state);
     return Container(
       key: ValueKey(row['id']),
@@ -342,11 +511,14 @@ class _TaskLibraryState extends State<TaskLibrary> {
               ),
               gap(6),
               FilledButton.icon(
-                onPressed: locked || !widget.ready
+                onPressed:
+                    locked || !(widget.ready || deferred && widget.queueable)
                     ? null
                     : () => act(row, false),
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                label: const Text('运行'),
+                label: Text(
+                  !widget.ready && widget.queueable && deferred ? '排队' : '运行',
+                ),
               ),
             ],
           ),
@@ -363,6 +535,46 @@ class _TaskLibraryState extends State<TaskLibrary> {
                     : '${PlanSchedule(task).summary}   ·   下次 ${timeOf(row["due"])}',
                 style: type(12, color: muted),
               ),
+              if (deferred)
+                txt('排队 ≤ ${task["policy"]["timeout"]} 秒', 12, indigo),
+              if ((row['slots'] as List? ?? []).isNotEmpty)
+                TextButton.icon(
+                  icon: const Icon(Icons.schedule, size: 14),
+                  label: const Text('触发记录'),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (c) => AlertDialog(
+                      title: const Text('最近 5 次定时触发'),
+                      scrollable: true,
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final slot in row['slots'])
+                            ListTile(
+                              title: Text(timeOf(slot['due'])),
+                              subtitle: Text(
+                                const {
+                                      'accepted': '已接单',
+                                      'missed': '错过时间',
+                                      'desktop_busy': '桌面或任务忙，已跳过',
+                                      'paused': '暂停中',
+                                      'unavailable': '服务未就绪',
+                                    }[slot['outcome']] ??
+                                    failures[slot['outcome']] ??
+                                    slot['outcome'],
+                              ),
+                            ),
+                        ],
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(c),
+                          child: const Text('关闭'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               if (task['recordMode'] == 'task') txt('独立录屏', 12, indigo),
               if (task['external'] == true)
                 TextButton.icon(
