@@ -11,7 +11,7 @@ import {createMcp} from '../relay/mcp.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import {openHistory} from '../relay/history.mjs';
-import {existsSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -248,12 +248,14 @@ test('manual pause lets the current flow finish and preserves the queue',async t
 
 test('changed result file feeds verification and output, stale file never advances',async t=>{
  const {req,emit,lines,dir}=await setup(t,{libraryFile:':memory:'});
- const path=join(dir,'reply.json');
+ // Windows runners may expose TEMP via a short name or junction. Use the actual directory for this positive case.
+ const path=join(realpathSync.native(dir),'reply.json');
  const nodes=[node(1,'desktop','generate',2,{capture:{type:'file',path}}),
    node(2,'verify',undefined,3,{rules:[{source:1,op:'contains',value:'code'}]}),
    node(3,'transform','{{#1}}',4,{transform:'json',field:'code'}),node(4,'output','{{#3}}')];
  const {id}=await req('/library',graphTask(nodes));
  const first=await req('/trigger',{id},202,false);
+ assert.equal(lines.length,1,'file baseline must succeed before simulating a desktop reply');
  const code=Math.floor(100000+Math.random()*900000);
  writeFileSync(path,JSON.stringify({code}));
  finish(emit,1);
