@@ -72,11 +72,14 @@ class FlowDraft {
           n['name'],
           tool: n['tool'],
           expected: n['expected'] ?? '',
+          capture: n['capture'] == null ? null : RowData.from(n['capture']),
           breakpoint: n['breakpoint'] ?? false,
           transform: n['transform'] ?? 'format',
           field: n['field'] ?? '',
           prompt: n['prompt'] ?? '',
-          sample: n['tool'] == null ? n['prompt'] ?? '' : '',
+          sample: n['tool'] == null && n['capture'] == null
+              ? n['prompt'] ?? ''
+              : '',
           input: n['input'],
           next: n['next'],
           otherwise: n['otherwise'],
@@ -135,7 +138,7 @@ class FlowDraft {
         final id = ids[int.parse(m[1]!)];
         return '{{#$id}}';
       });
-      n.sample = n.tool == null ? n.prompt : '';
+      n.sample = n.tool == null && n.capture == null ? n.prompt : '';
       flow.nodes.add(n);
     }
     parameters = defs.values.toList();
@@ -156,6 +159,7 @@ class FlowDraft {
         'kind': n.kind.name,
         'name': n.name,
         if (n.breakpoint) 'breakpoint': true,
+        if (n.capture != null) 'capture': {...n.capture!},
         if (n.desktop && n.expected.trim().isNotEmpty)
           'expected': n.expected.trim(),
         if (n.kind == FlowKind.transform) 'transform': n.transform,
@@ -204,6 +208,12 @@ class SequenceView extends StatefulWidget {
 }
 
 class _SequenceViewState extends State<SequenceView> {
+  static const resultSources = {
+    'none': '不读取',
+    'window': '窗口标题',
+    'file': '本地文件',
+    'clipboard': '剪贴板',
+  };
   late final draft = widget.draft ?? FlowDraft();
   TaskFlow get flow => draft.flow;
   late FlowNode selected = flow.find(draft.selected) ?? flow.nodes.first;
@@ -249,11 +259,15 @@ class _SequenceViewState extends State<SequenceView> {
     final target = copy ? null : draft.row;
     final options = PlanOptions(target)
       ..parameters = parameterCopy({'parameters': draft.parameters});
-    String? missing() => referenceIssue(
-      flow.nodes.map((n) => n.prompt),
-      options.parameters,
-      graph: true,
-    );
+    String? missing() =>
+        (options.external || options.schedule.enabled) &&
+            flow.nodes.any((n) => n.capture?['type'] == 'clipboard')
+        ? '剪贴板结果仅限手动运行，请关闭定时和外部触发。'
+        : referenceIssue(
+            flow.nodes.map((n) => n.prompt),
+            options.parameters,
+            graph: true,
+          );
     if (copy) {
       options.name = FlowDraft.copyName(draft.row!['task']['name']);
     } else if (target == null) {
@@ -279,7 +293,7 @@ class _SequenceViewState extends State<SequenceView> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                options.fields(() => update(() {}), false),
+                options.fields(() => update(() {}), false, flow: true),
                 if (missing() != null)
                   Text(missing()!, style: type(12, color: warm)),
               ],
@@ -571,10 +585,12 @@ class _SequenceViewState extends State<SequenceView> {
                     decoration: InputDecoration(labelText: k),
                     onChanged: (v) => variables[k] = v,
                   ),
-                if (n.tool != null)
+                if (n.tool != null || n.capture != null)
                   TextFormField(
                     initialValue: n.sample,
-                    decoration: const InputDecoration(labelText: '模拟 GET 返回值'),
+                    decoration: InputDecoration(
+                      labelText: n.capture == null ? '模拟 GET 返回值' : '模拟桌面结果',
+                    ),
                     onChanged: (v) => copy.sample = v,
                   ),
                 gap(10),
@@ -718,7 +734,9 @@ class _SequenceViewState extends State<SequenceView> {
       return;
     }
     if (simulate) {
-      final inputs = flow.nodes.where((n) => n.kind == FlowKind.input);
+      final inputs = flow.nodes.where(
+        (n) => n.kind == FlowKind.input || n.capture != null,
+      );
       final samples = {for (final n in inputs) n.id: n.sample};
       final ok = await showDialog<bool>(
         context: context,
@@ -1214,7 +1232,7 @@ class _SequenceViewState extends State<SequenceView> {
                         n.prompt,
                         (s) {
                           n.prompt = s;
-                          if (n.tool == null) n.sample = s;
+                          if (n.tool == null && n.capture == null) n.sample = s;
                         },
                         lines: n.desktop ? 3 : 1,
                         max: 700,
@@ -1227,6 +1245,74 @@ class _SequenceViewState extends State<SequenceView> {
                         max: 160,
                       ),
                       txt('填写后仅操作 Edge，留空允许跨应用。', 12, muted),
+                      gap(15),
+                      StudioChoice(
+                        label: '完成后读取结果',
+                        current: resultSources[n.capture?['type']] ?? '不读取',
+                        options: resultSources.values.toList(),
+                        select: locked
+                            ? null
+                            : (v) => edit(() {
+                                final kind = resultSources.keys.firstWhere(
+                                  (k) => resultSources[k] == v,
+                                );
+                                if (kind == n.capture?['type']) return;
+                                n.sample = '';
+                                n.capture = switch (kind) {
+                                  'window' => {
+                                    'type': 'window',
+                                    'app': 'msedge',
+                                    'prefix': 'DC-RESULT-',
+                                  },
+                                  'file' => {'type': 'file', 'path': ''},
+                                  'clipboard' => {
+                                    'type': 'clipboard',
+                                    'prefix': 'DC-RESULT-',
+                                  },
+                                  _ => null,
+                                };
+                              }),
+                      ),
+                      if (n.capture case final c?) ...[
+                        gap(10),
+                        if (c['type'] == 'window')
+                          field(
+                            '进程名 · 不带 .exe',
+                            c['app'],
+                            (v) => c['app'] = v,
+                            max: 64,
+                          ),
+                        if (c['type'] == 'file')
+                          field(
+                            '本机文件 · TXT / JSON',
+                            c['path'],
+                            (v) => c['path'] = v,
+                            max: 500,
+                          )
+                        else
+                          field(
+                            '结果前缀',
+                            c['prefix'],
+                            (v) => c['prefix'] = v,
+                            max: 80,
+                          ),
+                        Text(switch (c['type']) {
+                          'file' =>
+                            '仅取本次新增或修改的 UTF-8 文件，最多 64 KB，单行结果最多 700 字。',
+                          'clipboard' => '仅限手动执行。只读取本次变化并带前缀的文本，注意剪贴板隐私。',
+                          _ => '只匹配一个以该前缀开头的窗口标题，截取前缀之后、首个「 - 」之前的新值。',
+                        }, style: type(12, color: muted)),
+                        gap(6),
+                        SelectableText(
+                          '后续可引用 {{#${n.id}}} · 用验证节点核对结果',
+                          style: type(12, color: indigo),
+                        ),
+                      ] else
+                        Text(
+                          '也可接入数据节点，读取已保存的 GET 查询。',
+                          style: type(12, color: muted),
+                        ),
+                      gap(8),
                       Material(
                         color: Colors.white,
                         child: CheckboxListTile(

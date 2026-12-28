@@ -5,6 +5,40 @@ import 'package:relay_console/main.dart';
 import 'package:relay_console/sequence.dart';
 
 void main() {
+  test('capture is a downstream source with isolated samples and copy', () {
+    final a = FlowNode(
+      1,
+      FlowKind.desktop,
+      '生成',
+      prompt: '生成结果',
+      next: 2,
+      capture: {'type': 'window', 'app': 'msedge', 'prefix': 'DC-'},
+    );
+    final b = FlowNode(2, FlowKind.output, '输出', prompt: '{{#1}}');
+    final flow = TaskFlow([a, b]);
+    expect(flow.validate(), isNull);
+    expect(flow.sources(2), [a]);
+    expect(() => previewValue(a, {}, {}), throwsFormatException);
+    a.sample = '123';
+    expect(previewValue(b, {}, {1: previewValue(a, {}, {})}), '123');
+    a.copy().capture!['app'] = 'test';
+    expect(a.capture!['app'], 'msedge');
+  });
+  test('retention and missed slot window survive edits', () {
+    final opts = PlanOptions({
+      'task': {
+        'saveOutput': true,
+        'schedule': {
+          'days': [1, 2, 3, 4, 5, 6, 7],
+          'times': ['09:00'],
+          'catchUpMinutes': 15,
+        },
+      },
+    });
+    expect(opts.data('demo')['schedule']['catchUpMinutes'], 15);
+    expect(opts.data('demo')['saveOutput'], true);
+    expect(PlanOptions().data('test').containsKey('saveOutput'), false);
+  });
   final param = <String, dynamic>{
     'name': '联系人',
     'type': 'choice',

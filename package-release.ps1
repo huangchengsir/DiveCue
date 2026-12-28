@@ -18,7 +18,7 @@ foreach($name in 'RelayConsole.exe','flutter_windows.dll','data'){
 foreach($name in 'app_icon.ico','ready.ico','busy.ico','paused.ico','error.ico','DiveCueHost.exe','DiveCueUpdate.exe','RelayTools.exe','relay.exe','SkydiveRelay.exe','PanelEncoder.exe','BRIDGE-LICENSE.txt'){
     Copy-Item -LiteralPath (Join-Path $OutDir $name) -Destination $app.FullName
 }
-foreach($name in 'relay.mjs','workflow.mjs','library.mjs','offline.mjs','tray.mjs','history.mjs','history.html','mcp.mjs','mcp-actions.mjs'){
+foreach($name in 'relay.mjs','results.mjs','workflow.mjs','library.mjs','offline.mjs','tray.mjs','history.mjs','history.html','mcp.mjs','mcp-actions.mjs'){
     Copy-Item -LiteralPath (Join-Path "$PSScriptRoot\relay" $name) -Destination $app.FullName
 }
 foreach($name in 'package.json','package-lock.json','README.md','LICENSE','Invoke-Relay.ps1','THIRD_PARTY.md','SECURITY.md'){

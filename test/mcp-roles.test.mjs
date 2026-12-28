@@ -90,3 +90,11 @@ test('offline preview uses samples and real branching, skipping timers, query an
   assert.equal((await preview({},2)).error.code,'missing_sample');
   assert.deepEqual(effects,[]);
 });
+
+test('approval timeout is distinct from uncertain delivery',async t=>{
+ const {effects,call}=await session(t,'full',{approve:async()=>{throw Error('timeout')}});
+ const {error}= (await call('dispatch_control',{action:'resume'})).structuredContent;
+ assert.equal(error.code,'approval_timeout');
+ assert.equal(error.submitted,false);assert.equal(error.stage,'approval');
+ assert.equal(effects.length,0);
+});

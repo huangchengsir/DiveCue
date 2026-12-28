@@ -32,6 +32,9 @@ function localRequest(method,params){
 }
 
 const errors={
+  approval_timeout:'本机确认超时，本次操作未提交。核对窗口后可重新发起。',
+  approval_unavailable:'无法打开本机确认，请检查当前 Windows 会话。本次操作未提交。',
+  output_unavailable:'无法读取该结果，请检查当前 Windows 账户和本机存档。',
   approval_denied:'本机未批准本次操作，已取消。',
   approval_pending:'已有确认框正在等待本机用户处理。',
   history_unavailable:'无法读取本地执行记录。',
@@ -78,7 +81,8 @@ export function describeError(method,error){
   const code=key==='not_found'&&(Object.hasOwn(management,method)||['task_run','task_delete'].includes(method))?'task_missing':Object.hasOwn(errors,key)?key:'client_error';
   const checkSave=managementWrites.has(method)&&['offline','timeout','client_error'].includes(code);
   const uncertain=['submit','trigger','dispatch','task_run','probe','api_send'].includes(method) && ['offline','timeout','client_error'].includes(code);
-  return {code,status,stage:method,retryable:['unavailable','queue_full'].includes(code),
+  return {code,status,stage:code.startsWith('approval_')?'approval':method,
+    ...(code.startsWith('approval_')?{submitted:false,operation:method}:{}),retryable:['unavailable','queue_full','approval_timeout'].includes(code),
     message:errors[code]+(checkSave?' 请先用 relay_task_list 或 relay_task_get 核对，勿直接重复写入。':uncertain&&method==='trigger'?' 请用 relay_request 查询请求编号，无编号请核对执行记录，勿重复派发。':uncertain?' 请核对执行记录或接口状态，勿重复提交。':'')};
 }
 
@@ -87,7 +91,7 @@ const roles=['basic','read','execute','full','manage'];
 export function createMcp(request=localRequest,options={}){
   const role=options.role??(options.manage?'manage':'basic');
   if(!roles.includes(role))throw Error('invalid_role');
-  const server=new McpServer({name:'divecue',version:'0.3.13'});
+  const server=new McpServer({name:'divecue',version:'0.3.14'});
   const tool=(method,description,inputSchema,handler,write=managementWrites.has(method))=>{
     const dispatch=['submit','trigger'].includes(method);
 

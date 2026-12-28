@@ -33,6 +33,7 @@ class PlanOptions {
     name = task?['name'] ?? '';
     schedule = PlanSchedule(task);
     parameters = parameterCopy(task);
+    saveOutput = task?['saveOutput'] == true;
     external = task?['external'] == true;
     final policy = task?['policy'];
     wait = policy?['busy'] == 'wait';
@@ -47,7 +48,7 @@ class PlanOptions {
   }
   late List<RowData> parameters;
   late String name;
-  late bool external;
+  late bool external, saveOutput;
   late final PlanSchedule schedule;
   late bool wait;
   late int priority;
@@ -75,6 +76,7 @@ class PlanOptions {
         ? String.fromCharCodes(fallback.runes.take(28))
         : name.trim(),
     'external': external,
+    if (saveOutput) 'saveOutput': true,
     if (parameters.isNotEmpty) 'parameters': parameters,
     ...schedule.data,
     if (wait)
@@ -87,7 +89,7 @@ class PlanOptions {
     if (check == 'api')
       'verify': {'type': 'api', 'tool': tool, 'value': value, 'equals': equals},
   };
-  Widget fields(VoidCallback changed, bool busy) => Column(
+  Widget fields(VoidCallback changed, bool busy, {bool flow = false}) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       TextFormField(
@@ -107,6 +109,22 @@ class PlanOptions {
       gap(8),
       parameterEditor(parameters, schedule.enabled, busy, changed),
       SchedulePanel(schedule, changed, busy),
+      if (flow)
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: txt('保留流程输出'),
+          subtitle: const Text(
+            '用当前 Windows 账户加密，随最近 200 条执行记录保留。已授权的 MCP 客户端可按需读取。',
+          ),
+          value: saveOutput,
+          onChanged: busy
+              ? null
+              : (v) {
+                  saveOutput = v;
+                  changed();
+                },
+        ),
       gap(5),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
@@ -552,6 +570,7 @@ class _TaskLibraryState extends State<TaskLibrary> {
                               title: Text(timeOf(slot['due'])),
                               subtitle: Text(
                                 const {
+                                      'caught_up': '已补跑最近一次',
                                       'accepted': '已接单',
                                       'missed': '错过时间',
                                       'desktop_busy': '桌面或任务忙，已跳过',

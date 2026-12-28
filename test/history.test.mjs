@@ -231,3 +231,27 @@ test('a tool-enabled job is correlated, tracked and not stored as plaintext',asy
   assert.equal(read()[0].state,'unverified');assert.equal(read()[0].recording,'off');
   relay.close();
 });
+
+test('result retention is opt-in, survives reopen and expires with its record',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'dc14-output-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:4}));
+ let record=openHistory(dir,1,{seal:()=>Buffer.from('sealed')});
+ const add=(id,saveOutput)=>{
+   const r={id,state:'queued',action:'desktop',saveOutput};
+   record(r,'test');
+   Object.assign(r,{state:'review',output:{name:'demo',value:'private-value'}});
+   record(r);
+   return r;
+ };
+ const r=add('one',true);
+ const file=join(dir,'output-'+r.recordId+'.bin');
+ assert.equal(readFileSync(file,'utf8'),'sealed');
+ record.close();
+ record=openHistory(dir,1);
+ try{
+   assert.equal(record.snapshot()[0].outputSaved,true);
+   const no=add('two',false);
+   assert.ok(!no.outputSaved&&!no.outputError&&!existsSync(file));
+   for(const name of ['history.json','index.html'])assert.doesNotMatch(readFileSync(join(dir,name),'utf8'),/private-value/);
+ }finally{record.close()}
+});

@@ -67,6 +67,7 @@ class FlowNode {
     this.name, {
     this.prompt = '',
     this.expected = '',
+    this.capture,
     this.transform = 'format',
     this.field = '',
     this.breakpoint = false,
@@ -81,6 +82,7 @@ class FlowNode {
   }) : rules = rules ?? [];
   final int id;
   final FlowKind kind;
+  RowData? capture;
   String name, prompt, sample, expected, transform, field;
   bool breakpoint;
   bool get terminal => kind == FlowKind.output;
@@ -100,6 +102,7 @@ class FlowNode {
     name,
     prompt: prompt,
     expected: expected,
+    capture: capture == null ? null : {...capture!},
     transform: transform,
     field: field,
     breakpoint: breakpoint,
@@ -201,7 +204,9 @@ class TaskFlow {
         .where(
           (n) =>
               n.id != id &&
-              (n.kind == FlowKind.input || n.kind == FlowKind.transform) &&
+              (n.kind == FlowKind.input ||
+                  n.kind == FlowKind.transform ||
+                  n.capture != null) &&
               !reach(entry, omit: n.id).contains(id),
         )
         .toList();
@@ -261,6 +266,26 @@ class TaskFlow {
           }
         }
       } else if (n.desktop) {
+        final c = n.capture;
+        if (c != null) {
+          if (c['type'] == 'file') {
+            if (!RegExp(
+              r'^[A-Za-z]:[\\/][^:*?"<>|]+[.](txt|json)$',
+              caseSensitive: false,
+            ).hasMatch(c['path'] ?? '')) {
+              return issue('请指定本地 TXT 或 JSON 文件的完整路径');
+            }
+          } else {
+            final prefix = c['prefix'] as String? ?? '';
+            if (prefix.trim().length < 3 || prefix.trim() != prefix) {
+              return issue('结果前缀至少 3 个字符，首尾不能有空格');
+            }
+            if (c['type'] == 'window' &&
+                !RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(c['app'] ?? '')) {
+              return issue('请输入应用进程名，不带 .exe');
+            }
+          }
+        }
         if (n.expected.length > 160) return issue('窗口验证文字过长');
         if (n.prompt.trim().isEmpty ||
             n.prompt.length > 700 ||
@@ -480,6 +505,12 @@ class Sequence {
 }
 
 String previewValue(FlowNode node, RowData params, Map<int, String> answers) {
+  if (node.capture != null) {
+    if (node.sample.trim().isEmpty) {
+      throw FormatException('请填写 #${node.id} 的模拟结果，预演不会读取真实数据');
+    }
+    return node.sample;
+  }
   if (node.tool != null) return node.sample;
   final raw = node.kind == FlowKind.input && node.sample.isNotEmpty
       ? node.sample

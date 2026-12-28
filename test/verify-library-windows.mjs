@@ -38,14 +38,18 @@ try{
         var parts=File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fixture.txt"));
         url=parts[0];key=parts[1];control=parts[2];
     }`).replaceAll('Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)','AppDomain.CurrentDomain.BaseDirectory');
-  assert.ok(fixture.includes('approved.flag')&&!fixture.includes('dialog.ShowDialog()')&&fixture.includes('fixture.txt')&&!fixture.includes('ProtectedData.Unprotect'));
+  assert.ok(fixture.includes('approved.flag')&&!fixture.includes('dialog.ShowDialog()')&&fixture.includes('fixture.txt')&&!fixture.replace('ProtectedData.Unprotect(File.ReadAllBytes(file),OutputPurpose,DataProtectionScope.CurrentUser)','').includes('ProtectedData.Unprotect'));
   writeFileSync(join(dir,'Fixture.cs'),fixture);
   const csc=join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
   const compiler=spawnSync(csc,['/nologo','/platform:x64','/codepage:65001','/r:System.Security.dll','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/out:relay.exe','Fixture.cs'],{cwd:dir,stdio:'inherit'});
   assert.equal(compiler.status,0);
   const tools=spawnSync(csc,['/nologo','/platform:x64','/codepage:65001','/define:TOOL_UI;RECORD_FIXTURE','/r:System.Security.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.Windows.Forms.dll','/target:winexe','/main:SkydiveBridge.ApiTool','/out:RelayTools.exe','Fixture.cs',join(root,'native','ApiTool.cs')],{cwd:dir,stdio:'inherit'});
   assert.equal(tools.status,0);
-  service=await start(worker,undefined,{resident:true,desktop:true,record:openHistory(dir),libraryFile:join(dir,'tasks.sqlite')});
+  service=await start(worker,undefined,{resident:true,desktop:true,record:openHistory(join(dir,'SkydiveRelay','history'),200,{seal(key,output){
+    const input=Buffer.from(JSON.stringify({key,output}));
+    const r=spawnSync(join(dir,'relay.exe'),['seal-output',String(input.length)],{input});
+    assert.equal(r.status,0);return r.stdout;
+  }}),libraryFile:join(dir,'tasks.sqlite')});
   emit('SKYDIVE running');emit('READY 222');
   setInterval(()=>emit('SKYDIVE running'),2000).unref();
   function cli(args,input,expected){
@@ -83,7 +87,7 @@ try{
     await call('task_create',{task:{name:'拒绝',nodes}},'approval_denied');
     assert.equal((await call('task_list')).total,before);
     writeFileSync(join(dir,'approved.flag'),'');
-    const {id,version}=await call('task_create',{task:{name:'MCP测试',nodes}});
+    const {id,version}=await call('task_create',{task:{name:'MCP测试',nodes,saveOutput:true}});
     assert.equal((await call('task_list',{query:'MCP测试'})).total,1);
     assert.deepEqual((await call('task_get',{id})).task.nodes,nodes);
     nodes[0].prompt='{{订单号}}';
@@ -110,6 +114,8 @@ try{
     const info=await call('history',{query:result.id});
     assert.ok(info.total);
     const recordId=info.items[0].recordId;
+ assert.equal((await call('history_get',{recordId,includeOutput:true})).output.value,'本地测试-1');
+ assert.ok(!readFileSync(join(dir,'SkydiveRelay','history','history.json'),'utf8').includes('本地测试-1'));
     assert.equal((await call('history_get',{recordId})).record.id,result.id);
     assert.deepEqual((await call('recordings',{recordId})).clips,[]);
     await call('replay',{recordId},'not_found');

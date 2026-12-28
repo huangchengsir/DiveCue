@@ -86,6 +86,11 @@ const failures = {
   'history_write_failed': '执行记录写入失败',
   'timeout': '等待窗口回执超时',
   'queue_expired': '已超过最长等待时间，未派发',
+  'capture_missing': '没有找到带标记的结果，请核对目标',
+  'capture_unchanged': '结果与执行前一致，未采用旧值',
+  'capture_ambiguous': '找到多个同前缀窗口，请使用唯一标记',
+  'capture_invalid': '结果内容、长度或来源不符合要求',
+  'capture_unavailable': '无法读取结果，请检查窗口、文件或剪贴板',
   'verification_failed': '结果验证未通过，请检查后恢复派发',
   'invalid_params': '参数校验未通过',
   'draft_present': 'Skydive 中已有草稿，可在「连接与设置」核对清理',
@@ -1800,13 +1805,22 @@ class _HomeState extends State<Home> {
   );
   Future<void> showReceipt(RowData r) async {
     String? answer;
-    if (r['state'] == 'verified' &&
+    RowData? output;
+    if (r['outputSaved'] == true) {
+      try {
+        output = (await widget.client.invoke(
+          "saved-output ${r['key']}",
+        ))['output'];
+      } catch (_) {}
+    }
+    if (['review', 'verified', 'unverified'].contains(r['state']) &&
         online &&
         RegExp(r'^[a-zA-Z0-9_-]{1,40}$').hasMatch(r['id'])) {
       try {
         final receipt = await widget.client.invoke('get ${r['id']}');
         if (receipt['recordId'] != null && receipt['recordId'] == r['key']) {
           answer = receipt['text'];
+          output ??= receipt['output'];
         }
       } catch (_) {}
     }
@@ -1844,6 +1858,36 @@ class _HomeState extends State<Home> {
                   muted,
                 ),
                 gap(18),
+                if (r['unverifiedNodes'] is List) ...[
+                  Text(
+                    "待核对节点  #${(r['unverifiedNodes'] as List).join('、#')}",
+                    style: type(13, color: indigo),
+                  ),
+                  gap(12),
+                ],
+                if (output != null) ...[
+                  Row(
+                    children: [
+                      Expanded(child: txt("流程输出 · ${output['name']}", 14)),
+                      IconButton(
+                        tooltip: '复制输出',
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: output!['value'].toString()),
+                          );
+                          toast('结果已复制');
+                        },
+                      ),
+                    ],
+                  ),
+                  SelectableText(output['value'].toString()),
+                  gap(15),
+                ] else if (r['outputSaved'] == true ||
+                    r['outputError'] != null) ...[
+                  const Text('结果无法读取，请检查原 Windows 账户及本地存档。'),
+                  gap(12),
+                ],
                 if (r['workerRuntime'] != null)
                   Text(
                     '派发进程 · ${runtimeName(r['workerRuntime'])}',

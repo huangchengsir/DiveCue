@@ -8,6 +8,7 @@ class PlanSchedule {
         ? {...every}
         : (rule['days'] as List).cast<int>().toSet();
     interval = rule?['intervalMinutes'] != null;
+    catchUp = rule?['catchUpMinutes'] ?? 0;
     minutes = rule?['intervalMinutes'] ?? 5;
     start = rule?['start'] ?? '09:00';
     end = rule?['end'] ?? '18:00';
@@ -23,7 +24,7 @@ class PlanSchedule {
   late Set<int> days;
   late List<String> times;
   late bool interval;
-  late int minutes;
+  late int minutes, catchUp;
   late String start, end;
   static int minuteOf(String value) =>
       int.parse(value.substring(0, 2)) * 60 + int.parse(value.substring(3));
@@ -52,6 +53,7 @@ class PlanSchedule {
     if (interval) {
       return {
         'schedule': {
+          if (catchUp > 0) 'catchUpMinutes': catchUp,
           'days': days.toList()..sort(),
           'intervalMinutes': minutes,
           'start': start,
@@ -59,9 +61,12 @@ class PlanSchedule {
         },
       };
     }
-    if (days.length == 7 && times.length == 1) return {'daily': times.single};
+    if (catchUp == 0 && days.length == 7 && times.length == 1) {
+      return {'daily': times.single};
+    }
     return {
       'schedule': {
+        if (catchUp > 0) 'catchUpMinutes': catchUp,
         'days': days.toList()..sort(),
         'times': [...times],
       },
@@ -374,7 +379,34 @@ class SchedulePanel extends StatelessWidget {
               ),
             ),
             gap(4),
-            Text('本机时间 · 需要托盘在线、桌面解锁，错过不补跑。', style: type(12, color: muted)),
+            gap(6),
+            txt('错过计划时', 13),
+            gap(6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final m in {0, 5, 15, 30, 60, plan.catchUp})
+                  ChoiceChip(
+                    label: Text(m == 0 ? '不补跑' : '$m 分钟内'),
+                    selected: plan.catchUp == m,
+                    showCheckmark: false,
+                    onSelected: busy
+                        ? null
+                        : (_) {
+                            plan.catchUp = m;
+                            changed();
+                          },
+                  ),
+              ],
+            ),
+            gap(6),
+            Text(
+              plan.catchUp == 0
+                  ? '本机时间 · 需要托盘在线、桌面解锁，错过不补跑。'
+                  : '仅补最近一次，超过时限或离开设定时段后跳过。已派发的任务不会重试。',
+              style: type(12, color: muted),
+            ),
             gap(7),
           ],
         ],

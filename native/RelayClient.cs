@@ -36,6 +36,7 @@ internal static class Net10Worker {
 }
 
 internal static class RelayClient {
+    static readonly byte[] OutputPurpose=Encoding.UTF8.GetBytes("DiveCue.saved-output.v1");
     static bool ConfirmMcp(string message){
         if(!Environment.UserInteractive)return false;
         using(var dialog=new Form()){
@@ -54,8 +55,20 @@ internal static class RelayClient {
             buttons.Controls.Add(deny);buttons.Controls.Add(allow);
             dialog.Controls.Add(detail);dialog.Controls.Add(info);dialog.Controls.Add(buttons);
             dialog.CancelButton=deny;
-            dialog.Shown+=delegate{deny.Focus();dialog.Activate();};
-            return dialog.ShowDialog()==DialogResult.OK;
+            using(var countdown=new System.Windows.Forms.Timer{Interval=250}){
+                var clock=Stopwatch.StartNew();
+                dialog.Shown+=delegate{
+                    deny.Focus();dialog.Activate();countdown.Start();
+                };
+                countdown.Tick+=delegate{
+                    int left=50-(int)clock.Elapsed.TotalSeconds;
+                    info.Text="仅允许你已核对的请求。 "+Math.Max(0,left)+" 秒后自动拒绝，超时不会提交。";
+                    if(left<=0){countdown.Stop();dialog.Close();}
+                };
+                bool ok=dialog.ShowDialog()==DialogResult.OK;
+                if(clock.Elapsed.TotalSeconds>=50)throw new PayloadException("approval_timeout");
+                return ok;
+            }
         }
     }
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
@@ -254,10 +267,82 @@ internal static class RelayClient {
             }
         }
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetClipboardSequenceNumber();
+    delegate bool WindowCallback(IntPtr window,IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool EnumWindows(WindowCallback callback,IntPtr data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+    [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr window,StringBuilder title,int capacity);
+    // Only return a selected, tagged scalar. No clipboard reads during baseline collection.
+    static object ReadResult(Dictionary<string,string> spec){
+        if(SessionDisconnected())throw new PayloadException("capture_unavailable");
+        string prefix=spec["prefix"];
+        if(String.IsNullOrWhiteSpace(prefix)||prefix.Length>80)throw new PayloadException("capture_invalid");
+        if(spec["type"]=="clipboard"){
+            uint sequence=GetClipboardSequenceNumber();
+            if(sequence==0)throw new PayloadException("capture_unavailable");
+            if(!spec.ContainsKey("before"))return new {stamp=sequence.ToString()};
+            if(spec["before"]==sequence.ToString())return new {error="capture_unchanged"};
+            string raw=Clipboard.GetText(TextDataFormat.UnicodeText);
+            if(sequence!=GetClipboardSequenceNumber()||!raw.StartsWith(prefix,StringComparison.Ordinal))
+                return new {error="capture_missing"};
+            return new {value=raw.Substring(prefix.Length).Trim()};
+        }
+        if(spec["type"]!="window")throw new PayloadException("capture_invalid");
+        int session=Process.GetCurrentProcess().SessionId;
+        var ids=new HashSet<int>();
+        foreach(var p in Process.GetProcessesByName(spec["app"])){
+            using(p){try{if(p.SessionId==session)ids.Add(p.Id);}catch(InvalidOperationException){}}
+        }
+        var matches=new List<string>();
+        EnumWindows(delegate(IntPtr w,IntPtr data){
+            int pid;
+            GetWindowThreadProcessId(w,out pid);
+            if(!ids.Contains(pid)||!IsWindowVisible(w))return true;
+            var title=new StringBuilder(2048);
+            int count=GetWindowText(w,title,title.Capacity);
+            string raw=title.ToString();
+            if(raw.StartsWith(prefix,StringComparison.Ordinal)){
+                string value=raw.Substring(prefix.Length);
+                int pos=value.IndexOf(" - ",StringComparison.Ordinal);
+                if(pos>=0)value=value.Substring(0,pos);
+                if(count>=title.Capacity-1)matches.Add("");
+                matches.Add(value.Trim());
+            }
+            return true;
+        },IntPtr.Zero);
+        if(matches.Count>1)return new {error="capture_ambiguous"};
+        return new {value=matches.Count==1?matches[0]:null};
+    }
     [STAThread]
     static int Main(string[] args){
         Console.OutputEncoding=new UTF8Encoding(false);
         try{
+            if(args.Length==2 && args[0]=="read-result"){
+                var spec=Json.Deserialize<Dictionary<string,string>>(ReadPayload(args,4096));
+                Console.WriteLine(Json.Serialize(ReadResult(spec)));return 0;
+            }
+            if(args.Length==2 && args[0]=="seal-output"){
+                var payload=Encoding.UTF8.GetBytes(ReadPayload(args,32768));
+                var bytes=ProtectedData.Protect(payload,OutputPurpose,DataProtectionScope.CurrentUser);
+                using(var stream=Console.OpenStandardOutput())stream.Write(bytes,0,bytes.Length);
+                return 0;
+            }
+            if(args.Length==2 && args[0]=="saved-output"){
+                Guid key;
+                if(!Guid.TryParseExact(args[1],"D",out key)||key.ToString("D")!=args[1])return 2;
+                var file=Path.Combine(Root,"history","output-"+args[1]+".bin");
+                if(!File.Exists(file)||new FileInfo(file).Length>65536)return 2;
+                var bytes=ProtectedData.Unprotect(File.ReadAllBytes(file),OutputPurpose,DataProtectionScope.CurrentUser);
+                var data=Json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(bytes));
+                if(!Object.Equals(data["key"],args[1]))return 2;
+                Console.WriteLine(Json.Serialize(new{output=data["output"]}));return 0;
+            }
             if(args.Length==2 && args[0]=="mcp-confirm"){
                 var message=ReadPayload(args,262144);
                 var approved=!SessionDisconnected()&&ConfirmMcp(message);

@@ -66,7 +66,14 @@ function validParams(task){
   }
   return true;
 }
+const prefix=text(80).refine(s=>s.trim()===s&&s.length>=3);
+const capture=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('window'),app:z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),prefix}),
+  z.strictObject({type:z.literal('clipboard'),prefix}),
+  z.strictObject({type:z.literal('file'),path:text(500).refine(s=>/^[A-Za-z]:[\\/][^:*?"<>|]+[.](txt|json)$/i.test(s)&&!s.split(/[\\/]/).some(p=>p==='..'||p==='.'))})
+]);
 const node=z.strictObject({
+  capture:capture.optional(),
   id:key,kind:z.enum(['input','condition','desktop','wait','verify','output','transform']),name:z.string().max(100),
   prompt:z.string().max(700).optional(),tool:tool.optional(),input:key.optional(),next:key.optional(),otherwise:key.optional(),
   all:z.boolean().optional(),exact:z.boolean().optional(),rules:z.array(rule).min(1).max(8).optional(),
@@ -94,7 +101,8 @@ function validGraph(nodes){
     for(const target of [n.next,n.otherwise]){
       if(target&&(!byId.has(target)||reach(target).has(n.id)))return false;
     }
-    const upstream=i=>i!==n.id&&['input','transform'].includes(byId.get(i)?.kind)&&!reach(entry,i).has(n.id);
+    const upstream=i=>i!==n.id&&(['input','transform'].includes(byId.get(i)?.kind)||!!byId.get(i)?.capture)&&!reach(entry,i).has(n.id);
+    if(n.capture&&n.kind!=='desktop')return false;
     if(n.expected&&n.kind!=='desktop'||n.transform&&n.kind!=='transform')return false;
     if(n.kind==='condition'||n.kind==='verify'){
       if(n.tool||n.input||!n.rules||n.kind==='condition'&&!(n.next||n.otherwise)||!n.rules.every(r=>upstream(r.source)))return false;
@@ -118,9 +126,10 @@ const graph=z.array(node).min(1).max(24).refine(validGraph);
 const clock=z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const unique=items=>new Set(items).size===items.length;
 const days=z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(unique);
+const catchUpMinutes=z.number().int().min(1).max(1440).optional();
 const schedule=z.union([
-  z.strictObject({days,times:z.array(clock).min(1).max(24).refine(unique)}),
-  z.strictObject({days,start:clock,end:clock,intervalMinutes:z.number().int().min(1).max(1440)})
+  z.strictObject({days,catchUpMinutes,times:z.array(clock).min(1).max(24).refine(unique)}),
+  z.strictObject({days,catchUpMinutes,start:clock,end:clock,intervalMinutes:z.number().int().min(1).max(1440)})
     .refine(s=>s.start!==s.end)
 ]);
 const policy=z.strictObject({busy:z.enum(['wait','skip']),priority:z.number().int().min(0).max(2),timeout:z.number().int().min(1).max(3600)});
@@ -130,11 +139,12 @@ export const verification=z.discriminatedUnion('type',[
 ]);
 const fields=z.strictObject({
   parameters:z.array(parameter).max(12).optional(),policy:policy.optional(),verify:verification.optional(),
-  name:text(60),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:clock.optional(),schedule:schedule.optional(),
+  name:text(60),saveOutput:z.boolean().optional(),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:clock.optional(),schedule:schedule.optional(),
   prompt:text(700).optional(),app:z.enum(['auto','msedge']).optional(),expected:text(160).optional(),nodes:graph.optional()
 });
 const definition=fields.refine(d=>!d.recordMode || d.record)
   .refine(validParams)
+  .refine(d=>!(d.daily||d.schedule||d.external)||!d.nodes?.some(n=>n.capture?.type==='clipboard'))
   .refine(d=>!d.daily||!d.schedule)
   .refine(d=>d.nodes?!d.prompt&&!d.app&&!d.expected:!!d.prompt&&!!d.app&&(!d.expected||d.app==='msedge'));
 // The same strict input contracts are used by MCP and the control-only library.
@@ -213,7 +223,11 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
       context.current=n.id;
       context.evidence=new Set();
       report('selected');
-      return {prompt,expected:n.expected};
+      if(n.capture&&context.preview){
+        if(!text(700).safeParse(context.samples[n.id]).success)throw Error('missing_sample');
+        values.set(n.id,context.samples[n.id]);
+      }
+      return {prompt,expected:n.expected,capture:n.capture};
     }
     if(n.kind==='wait'){
       report('waiting');
@@ -242,7 +256,10 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
           context.failed=true;
         }else{
           report('verified');
-          if(n.rules.every(r=>context.evidence?.has(r.source))){context.unchecked=false;context.validated=true}
+          if(n.rules.every(r=>context.evidence?.has(r.source))){
+            // A postcondition only covers the most recent desktop operation.
+            if(context.pending?.delete(context.current))context.validated=true;
+          }
         }
       }else report(pass?'matched':'unmatched');
       at=pass?n.next:n.otherwise;
@@ -250,6 +267,9 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
     }
     let value=render(n.prompt,params,values);
     if(n.kind==='transform'){
+      // Preserve evidence for a direct projection, never for a constant or mixed template.
+      const ref=/^\{\{#(\d+)\}\}$/.exec(n.prompt);
+      if(n.transform!=='date'&&ref&&context.evidence?.has(+ref[1]))context.evidence.add(n.id);
       if(n.transform==='date')value=new Date().toISOString().slice(0,10);
       if(n.transform==='upper')value=value.toUpperCase();
       if(n.transform==='lower')value=value.toLowerCase();
@@ -294,7 +314,7 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
 
 // Only the resident process owns the scheduler. Offline editors take a short
 // transaction and never recover or launch a run.
-export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}){
+export function openLibrary(file,{revision,launch,now=Date.now,offline=false,timerReady=()=>true}={}){
   const db=new DatabaseSync(file,{timeout:2500});
   const bad=(code,error)=>({code,data:{error}});
   const sql=(s,...args)=>db.prepare(s).run(...args);
@@ -315,7 +335,7 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
     slots:db.prepare('SELECT due,outcome FROM slots WHERE plan=? ORDER BY due DESC LIMIT 5').all(row.id)});
   function complete(r){
     sql('UPDATE plans SET lastState=? WHERE lastId=?',r.state,r.id);
-    const receipt={id:r.id,state:r.state,verified:r.verified,submitted:r.submitted,working:r.working,reason:r.reason??r.bridgeState,recordId:r.recordId};
+    const receipt={id:r.id,state:r.state,outputSaved:r.outputSaved,unverifiedNodes:r.unverifiedNodes,verified:r.verified,submitted:r.submitted,working:r.working,reason:r.reason??r.bridgeState,recordId:r.recordId};
     sql('UPDATE requests SET receipt=? WHERE run=?',JSON.stringify(receipt),r.id);
   }
   function lookup(request){
@@ -350,7 +370,7 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
       return true;
     });
     if(!claim)return bad(409,'plan_changed');
-    const result=launch(task,versions,channel,runId,manualEnter,{planId:row.id,version:row.version,requestId:key,params,debug:options.debug,windowEnd:channel==='timer'?windowEnd(task.schedule,row.due):undefined});
+    const result=launch(task,versions,channel,runId,manualEnter,{planId:row.id,version:row.version,requestId:key,params,debug:options.debug,windowEnd:channel==='timer'?options.deadline??windowEnd(task.schedule,row.due):undefined});
     if(result.code>=400){
       atomic(()=>{
         sql('DELETE FROM requests WHERE run=?',runId);
@@ -393,6 +413,7 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
       const current=JSON.parse(row.body);
       if(current.external!==data.enabled){
         current.external=data.enabled;
+        if(data.enabled&&!definition.safeParse(current).success)return bad(400,'invalid_task');
         sql('UPDATE plans SET body=?,version=version+1,updated=? WHERE id=?',JSON.stringify(current),now(),k);
       }
       return {code:200,data:summary(get(k))};
@@ -453,12 +474,32 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
     rows.sort((a,b)=>a.due-b.due||(JSON.parse(b.body).policy?.priority??1)-(JSON.parse(a.body).policy?.priority??1));
     for(const row of rows){
       const rule=timing(row);
+      let due=row.due,deadline,late=false;
+      // Only consider the newest slot in a bounded look-back. Never replay a backlog.
+      if(rule?.catchUpMinutes){
+        const grace=rule.catchUpMinutes*60000;
+        // Binary search calendar time rather than iterating every missed minute.
+        let lo=Math.max(due-1,current-grace),hi=current,latest;
+        while(lo<hi){
+          const mid=Math.floor((lo+hi)/2),candidate=nextTime(rule,mid);
+          if(candidate!=null&&candidate<=current){latest=candidate;lo=candidate}
+          else hi=mid;
+        }
+        if(latest!=null){
+          deadline=Math.min(latest+grace,windowEnd(rule,latest)??Infinity);
+          if(current<deadline){
+            if(!timerReady())continue; // No reservation, no request sent. Recheck on the next tick.
+            late=startup||latest!==due||current-latest>=60000;
+            due=latest;
+          }else deadline=undefined;
+        }
+      }
       if(!sql('UPDATE plans SET due=? WHERE id=? AND due=? AND version=?',nextTime(rule,current),row.id,row.due,row.version).changes)continue;
       const busy=['queued','running'].includes(row.lastState);
-      const missed=startup||current-row.due>=60000||nextTime(rule,row.due-1)!==row.due;
-      const result=missed?bad(409,'missed'):run(row,'timer');
-      const outcome=result.code>=400?(result.data?.error??'failed'):'accepted';
-      sql('INSERT OR REPLACE INTO slots VALUES(?,?,?)',row.id,row.due,outcome);
+      const missed=deadline==null&&(startup||current-row.due>=60000||nextTime(rule,row.due-1)!==row.due);
+      const result=missed?bad(409,'missed'):run(row,'timer',false,{deadline});
+      const outcome=result.code>=400?(result.data?.error??'failed'):late?'caught_up':'accepted';
+      sql('INSERT OR REPLACE INTO slots VALUES(?,?,?)',row.id,due,outcome);
       sql('DELETE FROM slots WHERE plan=? AND due NOT IN (SELECT due FROM slots WHERE plan=? ORDER BY due DESC LIMIT 5)',row.id,row.id);
       if(!busy&&result.code>=400)sql('UPDATE plans SET lastId=NULL,lastState=?,lastAt=? WHERE id=? AND version=?',outcome,current,row.id,row.version);
     }

@@ -55,3 +55,18 @@ test('timer claims a slot once, skips missed slots, bounds queue and never overl
   now=at(21,9,15);db.tick();
   assert.equal(calls.length,2);
 });
+
+test('only the newest missed slot can catch up, until its deadline or window end',t=>{
+ let now=at(21,8,59),ready=false;
+ const calls=[];
+ const db=openLibrary(':memory:',{now:()=>now,timerReady:()=>ready,launch(...a){
+   calls.push(a);return {code:202,data:{id:a[3],state:'queued'}};
+ }});
+ t.after(()=>db.close());
+ db.handle({op:'save',task:{...task,schedule:{...rule,catchUpMinutes:15}}});
+ now=at(21,10,12);db.tick(true);assert.equal(calls.length,0);
+ ready=true;db.tick();db.tick();assert.equal(calls.length,1);
+ assert.equal(calls[0][5].windowEnd,at(21,10,25));
+ db.complete({id:calls[0][3],state:'verified'});
+ now=at(21,18,2);db.tick();assert.equal(calls.length,1);
+});

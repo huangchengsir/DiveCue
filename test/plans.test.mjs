@@ -5,7 +5,8 @@ import {PassThrough} from 'node:stream';
 import {start} from '../relay/relay.mjs';
 import {WebSocket} from 'ws';
 import {once} from 'node:events';
-import {openLibrary} from '../relay/library.mjs';
+import {readResult} from '../relay/results.mjs';
+import {openLibrary,previewFlow} from '../relay/library.mjs';
 import {createMcp} from '../relay/mcp.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
@@ -161,7 +162,8 @@ test('multiple desktop rounds require separate receipts and post-action verifica
  assert.ok(lines[0].split(' ').some(v=>Buffer.from(v,'base64').toString().includes('Alpha')));
  finish(emit,1);await getState(req,run.id,r=>r.steps.some(v=>v.name==='#2'));assert.equal(lines.length,2);
  finish(emit,2);
- const r=await getState(req,run.id,r=>r.state==='verified');
+ const r=await getState(req,run.id,r=>r.state==='review');
+ assert.deepEqual(r.unverifiedNodes,[1]);
  assert.equal(r.elapsedMs,820);assert.equal(r.output.value,'done ok');assert.equal(r.submitted,true);
  assert.equal(r.steps.filter(step=>step.state==='review').length,2);
  assert.equal(lines.length,2);
@@ -226,4 +228,55 @@ test('update shutdown does not interrupt running or queued work',async t=>{
  assert.equal(lines.length,2);
  assert.equal((await req('/health')).accepting,true);
  await req('/control',{action:'quitIfIdle'});
+});
+
+test('manual pause lets the current flow finish and preserves the queue',async t=>{
+ const {req,emit,lines}=await setup(t,{libraryFile:':memory:'});
+ const {id}=await req('/library',graphTask([node(1,'desktop','action',2),node(2,'wait','1',3),node(3,'output','done')]));
+ const r=await req('/trigger',{id},202,false);
+ finish(emit,1);
+ const next=await save(req,{policy:wait()});
+ const b=await req('/trigger',{id:next.id},202,false);
+ await req('/control',{action:'pause'});
+ await new Promise(r=>setTimeout(r,1250));
+ assert.equal((await req('/tasks/'+r.id)).state,'review');
+ assert.equal((await req('/tasks/'+b.id)).state,'queued');
+ await req('/control',{action:'resume'});
+ assert.equal(lines.length,2);
+ finish(emit,2);
+});
+
+test('changed result file feeds verification and output, stale file never advances',async t=>{
+ const {req,emit,lines,dir}=await setup(t,{libraryFile:':memory:'});
+ const path=join(dir,'reply.json');
+ const nodes=[node(1,'desktop','generate',2,{capture:{type:'file',path}}),
+   node(2,'verify',undefined,3,{rules:[{source:1,op:'contains',value:'code'}]}),
+   node(3,'transform','{{#1}}',4,{transform:'json',field:'code'}),node(4,'output','{{#3}}')];
+ const {id}=await req('/library',graphTask(nodes));
+ const first=await req('/trigger',{id},202,false);
+ const code=Math.floor(100000+Math.random()*900000);
+ writeFileSync(path,JSON.stringify({code}));
+ finish(emit,1);
+ const r=await getState(req,first.id,x=>x.state==='verified');
+ assert.equal(r.output.value,String(code));
+ const next=await req('/trigger',{id},202,false);
+ finish(emit,2);
+ assert.equal((await getState(req,next.id,x=>x.state==='unverified')).bridgeState,'capture_unchanged');
+ assert.equal(lines.length,2);
+});
+test('clipboard is manual only, preview only consumes samples, window must change',async t=>{
+ const {req}=await setup(t,{libraryFile:':memory:'});
+ const capture={type:'clipboard',prefix:'Result-'};
+ const nodes=[node(1,'desktop','calculate',2,{capture}),node(2,'output','{{#1}}')];
+ await req('/library',graphTask(nodes),400);
+ await req('/library',graphTask(nodes,{external:false,daily:'09:00'}),400);
+ const task=graphTask(nodes,{external:false}).task;
+ const row=await req('/library',{op:'save',task});
+ await req('/library',{op:'task_set_external',id:row.id,version:row.version,enabled:true},400);
+ await assert.rejects(previewFlow(task),/missing_sample/);
+ assert.equal((await previewFlow(task,{},{1:'321'})).output.value,'321');
+ const w={type:'window',app:'msedge',prefix:'Result-'};
+ assert.equal(readResult(w,{value:'old'},()=>({value:'old'})).error,'capture_unchanged');
+ assert.equal(readResult(w,{value:'old'},()=>({value:'new'})).value,'new');
+ assert.equal(readResult(capture,{stamp:'3'},p=>({value:p.before})).value,'3');
 });

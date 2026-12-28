@@ -1,5 +1,18 @@
 import {readFileSync,writeFileSync,mkdirSync,existsSync,renameSync,unlinkSync,statSync} from 'node:fs';
 import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {binaries} from './runtime.mjs';
+
+// Keep only explicitly selected outputs. The key binds a protected blob to its record.
+function sealOutput(key,output){
+  const input=Buffer.from(JSON.stringify({key,output}));
+  const sealed=execFileSync(fileURLToPath(new URL('relay.exe',binaries)),['seal-output',String(input.length)],
+    {input,windowsHide:true,timeout:5000,stdio:['pipe','pipe','ignore']});
+  if(!sealed.length||sealed.length>65536)throw Error('output_storage_failed');
+  return sealed;
+}
+const protectedName=key=>/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.test(key)?'output-'+key+'.bin':null;
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -44,7 +57,7 @@ export function openHistory(root,limit=200,policy={}){
     throw e;
   }
 }
-function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
+function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3,seal=sealOutput}){
   if(!Number.isSafeInteger(maxBytes)||maxBytes<0||!Number.isSafeInteger(maxAgeMs)||maxAgeMs<0)throw Error('invalid_retention');
   const json=join(root,'history.json');
   const index=join(root,'index.html');
@@ -66,7 +79,10 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
   const removed=[];
   const clips=row=>[...new Set([row.video,...(row.clips??[])].filter(v=>clip.test(v)))];
   function flush(){
-    for(const r of rows.splice(limit))for(const video of clips(r))removed.push({video});
+    for(const r of rows.splice(limit)){
+      for(const video of clips(r))removed.push({video});
+      if(r.outputSaved&&protectedName(r.key))removed.push({output:r.key});
+    }
     let remaining=maxBytes;
     const cutoff=Date.now()-maxAgeMs;
     // Newest first. Only files explicitly owned by indexed jobs are eligible.
@@ -90,6 +106,10 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     save(index,renderHistory(rows));
     for(let i=removed.length-1;i>=0;i--){
       const row=removed[i];
+      if(row.output){
+        try{unlinkSync(join(root,protectedName(row.output)))}catch(e){if(e.code!=='ENOENT')continue}
+        removed.splice(i,1);continue;
+      }
       if(clip.test(row.video)&&!rows.some(r=>clips(r).includes(row.video))){
         try{unlinkSync(join(root,row.video));}catch(e){if(e.code!=='ENOENT')continue;}
       }
@@ -123,6 +143,16 @@ function createWriter(root,limit,{maxAgeMs=30*86400000,maxBytes=1024**3}){
     if(['framework','net10'].includes(result.workerRuntime))row.workerRuntime=result.workerRuntime;
     if(result.workerPid)row.workerPid=result.workerPid;
     if(result.source)row.source=result.source;
+    if(result.unverifiedNodes)row.unverifiedNodes=result.unverifiedNodes;
+    if(result.saveOutput&&result.output&&!row.outputSaved&&['verified','review','unverified'].includes(result.state)){
+      try{
+        const data=seal(row.key,result.output);
+        save(join(root,protectedName(row.key)),data);
+        row.outputSaved=result.outputSaved=true;
+      }catch{
+        row.outputError=result.outputError='output_storage_failed';
+      }
+    }
     row.elapsedMs=result.elapsedMs;
     row.reason=result.reason??result.bridgeState;
     if(clip.test(result.recording)){

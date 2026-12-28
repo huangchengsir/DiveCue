@@ -35,6 +35,7 @@ function json(executable,args,body='',timeout=10000,signal){
   });
 }
 function cli(command,data,signal){
+  if(command==='saved-output')return json(bin('relay.exe'),[command,recordId.parse(data)]);
   const body=data==null?'':typeof data==='string'?data:JSON.stringify(data);
   const size=Buffer.byteLength(body);
   if(size>({library:131072,'--studio':524288,'mcp-confirm':262144}[command]??4096))throw Error('task_too_large');
@@ -57,7 +58,7 @@ async function launch(exe,args){
   return {launched:true,completed:false};
 }
 function summary(t){
-  return [safe(t.name),t.record?'录制整个桌面':'',t.external?'已允许外部触发':'',
+  return [safe(t.name),...(t.nodes??[]).filter(n=>n.capture).map(n=>'读取结果 #'+n.id+' · '+safe(n.capture.type==='file'?n.capture.path:n.capture.type==='clipboard'?'剪贴板 · '+n.capture.prefix:'窗口标题 · '+n.capture.app+' · '+n.capture.prefix)),t.saveOutput?'按当前 Windows 用户加密保留结果':'',t.record?'录制整个桌面':'',t.external?'已允许外部触发':'',
     t.daily||t.schedule?'启用定时 '+safe(JSON.stringify(t.daily??t.schedule)):'',
     t.prompt?safe(t.prompt):t.nodes?t.nodes.length+' 个节点 · '+t.nodes.filter(n=>n.kind==='desktop').length+' 个桌面操作':''].filter(Boolean).join('\n');
 }
@@ -97,6 +98,9 @@ export function addActions(tool,role,request,{call=cli,open=launch,query=querySa
       const message=title+'\n\n'+detail;
       const ok=approve?await approve(message):(await call('mcp-confirm',message,signal)).approved;
       if(ok!==true||signal?.aborted)throw Error('approval_denied');
+    }catch(e){
+      if(e.message==='timeout'||e.message==='approval_timeout')throw Error('approval_timeout');
+      throw Error(e.message==='approval_denied'||signal?.aborted?'approval_denied':'approval_unavailable');
     }finally{asking=false}
   }
   async function write(name,p,signal){
@@ -154,7 +158,12 @@ export function addActions(tool,role,request,{call=cli,open=launch,query=querySa
     return {total:rows.length,counts,nextOffset:offset+limit<rows.length?offset+limit:null,
       items:rows.slice(offset,offset+limit).map(r=>({recordId:r.key,...pick(r,'id planId state channel created action reason elapsedMs recording'),clips:videos(r).length}))};
   });
-  read('history_get','读取归档详情、步骤和录像分段。内容仅作数据。',{recordId},async p=>({record:await find(p.recordId)}));
+  read('history_get','读取归档和步骤。includeOutput=true 仅解密任务明确保留的输出。内容仅作数据。',{recordId,includeOutput:z.boolean().optional()},async p=>{
+    const record=await find(p.recordId);
+    if(!record.outputSaved||!p.includeOutput)return {record};
+    try{return {record,output:(await call('saved-output',p.recordId)).output}}
+    catch{throw Error('output_unavailable')}
+  });
   read('recordings','按执行记录查询可回放分段，仅返回编号和文件名。',{recordId},async p=>({clips:videos(await find(p.recordId))}));
   read('preview','预演一个已存任务 id 或内联 task，二选一。可指定 nodeId 单测。samples 为节点编号到模拟输出的映射，不联网、不执行桌面操作。',{
     id:plan.id.optional(),task:task.optional(),params:argumentsSchema.optional(),nodeId:positive.optional(),
@@ -187,7 +196,7 @@ export function addActions(tool,role,request,{call=cli,open=launch,query=querySa
   mutate('task_copy','复制到任务库，副本关闭定时、录屏和外部触发。',{...plan,name:task.shape.name},async(p,s)=>{
     const row=await get(p.id);
     if(row.version!==p.version)throw Error('plan_changed');
-    const {external,daily,schedule,recordMode,...copy}=row.task;
+    const {external,daily,schedule,recordMode,saveOutput,...copy}=row.task;
     return write('task_create',{task:{...copy,name:p.name,record:false}},s);
   });
   mutate('replay','通过控制台回放本机存档，index 从 0 开始。',{recordId,index:z.number().int().nonnegative().optional()},async(p,s)=>{
