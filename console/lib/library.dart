@@ -112,9 +112,7 @@ class PlanOptions {
         contentPadding: EdgeInsets.zero,
         dense: true,
         title: txt('允许外部触发'),
-        subtitle: const Text(
-          '持有本机会话密钥的客户端可通过 HTTP、WebSocket 或 MCP 运行此任务，不能修改指令。',
-        ),
+        subtitle: const Text('允许通过 HTTP、WebSocket 或 MCP 按编号运行。触发请求只能填写已声明的参数。'),
         value: external,
         onChanged: busy
             ? null

@@ -14,7 +14,7 @@ internal sealed class ApiTool {
     [STAThread]
     static void Main(string[] args){
         if(args.Length==1 && args[0]=="--query"){RunQuery();return;}
-        if(args.Length==1 && args[0]=="--studio"){Studio();return;}
+        if((args.Length==1||args.Length==2) && args[0]=="--studio"){Studio(args);return;}
         if(args.Length==0){
             var dir=AppDomain.CurrentDomain.BaseDirectory;
             Process.Start(new ProcessStartInfo(Path.Combine(dir,"RelayConsole.exe"),"--studio"){
@@ -187,13 +187,11 @@ internal sealed class ApiTool {
         }
         return new{status=result.Status,body=result.Body,value=result.Value,ticket=proof,ok=result.Success,elapsed=timer.ElapsedMilliseconds};
     }
-    static void Studio(){
+    static void Studio(string[] args){
         var json=new JavaScriptSerializer();
         object output;
         try{
-            using(var input=new StreamReader(Console.OpenStandardInput(),new UTF8Encoding(false,true))){
-                output=Handle(json.Deserialize<Dictionary<string,string>>(input.ReadToEnd()),json);
-            }
+            output=Handle(json.Deserialize<Dictionary<string,string>>(RelayClient.ReadPayload(args,524288)),json);
         }catch(ChangedException){output=new{error="配置已变化，请重新载入。"};}
         catch(InvalidDataException e){output=new{error=e.Message};}
         catch(WebException e){output=new{error=e.Status==WebExceptionStatus.Timeout?"请求超时，请检查接口。":"连接失败，请检查地址和网络。"};}

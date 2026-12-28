@@ -110,8 +110,13 @@ class RelayClient {
         ? ['--studio']
         : cmd.split(' ');
     final payload = input == null ? null : utf8.encode(jsonEncode(input));
-    if (!studio && payload != null) {
-      if (payload.length > (cmd == 'library' ? 131072 : 4096)) {
+    if (payload != null) {
+      if (payload.length >
+          (studio
+              ? 524288
+              : cmd == 'library'
+              ? 131072
+              : 4096)) {
         throw relayError(cmd, 'RELAY_ERROR http_413');
       }
       if (!local) command.add(payload.length.toString());
@@ -211,7 +216,8 @@ class RelayClient {
     if (p.pid <= 0) throw Exception('无法启动，请检查发行包');
   }
 
-  String get mcpConfig {
+  String get mcpConfig => mcpConfiguration();
+  String mcpConfiguration({bool manage = false, String? role}) {
     final portable = File('$dir\\node.exe').existsSync();
     final script = portable
         ? '$dir\\mcp.mjs'
@@ -222,7 +228,10 @@ class RelayClient {
       'mcpServers': {
         'divecue': {
           'command': portable ? '$dir\\node.exe' : 'node',
-          'args': [script],
+          'args': [
+            script,
+            if (role != null) '--$role' else if (manage) '--manage',
+          ],
         },
       },
     });

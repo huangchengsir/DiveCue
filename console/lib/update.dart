@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'client.dart';
 
-const consoleVersion = 'v0.3.12';
+const consoleVersion = 'v0.3.13';
 bool newerStable(String tag, String current) {
   final stable = RegExp(r'^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$');
   final base = current.split('-').first;

@@ -19,7 +19,7 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-> [v0.3.12 正式版](https://github.com/huangchengsir/DiveCue/releases/tag/v0.3.12) · 修复多节点流程保存超时，新增按分钟循环、跨午夜时段和便携版更新。旧版本请先退出托盘中转，解压新版到独立目录。Windows 便携包包含可选的 .NET 10 工作进程。
+> [v0.3.13 正式版](https://github.com/huangchengsir/DiveCue/releases/tag/v0.3.13) · 完整管理配置提供 35 个 MCP 工具，支持任务编辑、流程预演、队列控制和接口调试。修复了 Windows 下 MCP 确认窗口可能被隐藏的问题。升级后可在「连接与设置」复制所需权限的配置。
 
 ![DiveCue 演示，从调试订单接口、串联物流查询到查看 Skydive 回执](docs/media/workflow.gif)
 
@@ -46,7 +46,7 @@
 
 - 任务库保存在 `%LOCALAPPDATA%\SkydiveRelay\tasks.sqlite`。任务名称、指令、固定参数、节点、布局和触发设置以明文存储，请勿填写凭据。旧版执行记录没有保存指令，无法自动转为任务。
 - 在任务库创建、编辑或删除任务，即使未启动中转也可以离线编辑。只有启动中转后才能执行。开启「定时运行」后，选择每天、周一至周五、周末或逐个选择星期。「固定时间」每天最多 24 个时间点。「间隔循环」支持 1–1440 分钟，从所选日期的开始时间起算，包含结束分钟，跨午夜归开始日。例如周一 23:50 至 00:10 每 5 分钟运行，共触发 5 次。排队中的间隔任务超过时段后失效，已开始的任务正常继续。升级后请退出旧托盘再启动新版本。预览和执行都使用 Windows 本地时间，托盘需保持在线。暂停、会话断开或错过该分钟时不会补跑。桌面忙时默认跳过，可在「运行策略与结果验证」选择排队、优先级和等待上限（1–3600 秒）。排队最多 24 条，同一任务不重复排队。任务库保留最近五个定时时段的接单情况。保持 Skydive 已登录、桌面解锁且可交互。
-- 「允许外部触发」默认关闭。开启后，复制任务库里的触发编号。持有本次访问密钥和编号的本机客户端可以运行已保存的操作，不能改写指令。关闭开关即可撤销后续调用。删除任务不删除执行历史。
+- 「允许外部触发」默认关闭。开启后，复制任务库里的触发编号。持有本次访问密钥和编号的本机客户端可以运行已保存的操作，触发请求不能改写指令。关闭开关即可撤销后续调用。删除任务不删除执行历史。
 - 正式托盘仅使用 `DiveCueHost.exe`，无需手动打开。旧版验证表单只用于开发测试。
 
 <details>
@@ -187,7 +187,63 @@ DiveCue 会尝试从预览恢复编辑框，连续两次比对完整指令，再
 | WebSocket | 连接 `/ws`，发送 `{"type":"task.trigger","task":{"id":"<触发编号>"}}` | `{"type":"task.get","id":"<运行编号>"}` |
 | MCP | `relay_trigger`，参数 `{"id":"<触发编号>"}` | `relay_get`，参数 `{"id":"<运行编号>"}` |
 
-在「连接与设置」复制 MCP 配置。先调用 `relay_health` 检查状态。适配器通过当前 Windows 用户的本机会话连接，建议为触发操作开启人工确认。旧版任意文字提交接口已停用，请迁移为已保存任务。临时桌面指令可在本机使用 `relay.exe desktop`。
+### MCP 任务管理
+
+在「连接与设置 → 本机连接」选择所需配置。启动同版本的中转，再重启 MCP 客户端并调用 `relay_health`。基础配置保留 `relay_health`、`relay_get`、`relay_request`、`relay_trigger` 四个工具。
+
+在「连接与设置 → 本机连接」复制所需配置，替换原来的 `divecue` 配置并重启 MCP 客户端。每个配置只选一个启动参数。普通 HTTP 和 WebSocket 的触发权限保持不变。
+
+| 配置 | 参数 | 工具数 | 可执行的操作 |
+| --- | --- | ---: | --- |
+| 基础（兼容旧版） | 不传参数 | 4 | 查状态和回执、触发已授权任务 |
+| 旧任务管理 | `--manage` | 9 | 基础功能和原有五个任务管理工具 |
+| 只读 | `--read` | 13 | 查看任务正文、参数、历史、录像索引、队列和接口摘要，离线预演。无触发权限 |
+| 执行 | `--execute` | 16 | 只读功能、触发已授权的任务、控制队列与断点、暂停和恢复 |
+| 完整管理 | `--full` | 35 | 执行功能、任务和接口管理、临时派发、回放、诊断、偏好和服务操作 |
+
+**权限和确认**　仅授权可信客户端。角色决定这个 stdio 进程注册的工具，同一 Windows 账号下的其他程序不受此配置隔离。读取权限包含完整任务定义。已开放的 `relay_trigger` 可直接派发，启用前请核对定时、录屏、参数和外部操作。在 MCP 客户端开启触发确认。修改任务、主动操作桌面、队列控制、接口请求、播放录像及系统变更还要在本机确认。拒绝、超时或取消确认均不会执行该次操作。切回只读不会撤销已有计划或外部授权。
+
+| 业务 | MCP 工具和操作 |
+| --- | --- |
+| 任务和流程 | `relay_task_copy` 创建关闭定时、录屏和外部权限的副本。用 `relay_task_run` 运行指定版本，`debug:true` 启用断点。用 `relay_task_delete` 删除指定版本。保存并执行分两次调用，使用保存返回的编号和版本。 |
+| 预演 | `relay_preview` 传 `id` 或内联 `task`，可选 `params`、`samples:{"1":"ok"}`、`nodeId`。不发送请求、不睡眠、不操作桌面。 |
+| 执行与队列 | `relay_dispatch` 临时执行，默认关闭录屏。用 `relay_queue` 的运行编号和记录编号调用 `relay_queue_control`，操作为 first、cancel、continueFlow、stopFlow。`relay_dispatch_control` 支持 pause 和 resume。 |
+| 历史与录像 | `relay_history` 按关键字、状态、时间、异常和录像筛选并统计。`relay_history_get`、`relay_recordings` 和 `relay_replay` 用 recordId 查详情、列分段或在本机播放。`relay_history_open` 打开本地历史页。 |
+| 接口调试和编排 | `relay_api_send` 发送请求。GET 验证成功后，将同一会话的单次 handle 交给 `relay_tool_save`，十分钟内有效。覆盖和删除要带 revision。`relay_tool_list`、`relay_tool_get`、`relay_tool_query`、`relay_tool_delete` 管理已保存查询。`relay_steps` 串联最多五步，或传给 `relay_dispatch` 的 steps。 |
+| 连接和偏好 | `relay_diagnostics` 查询运行状态和设置。`relay_net10_check` 运行兼容性测试。`relay_probe` 做记事本对照或按原文核对草稿。`relay_preference` 管理自启和默认录屏。`relay_service` 启动、切换运行时或退出，启动仍需本人确认 UAC。 |
+| 版本 | `relay_update` 的 check 查询 GitHub 正式版，interactive 打开本机更新窗口。安装前关闭其他控制台和使用此目录的 MCP 客户端。启动窗口不代表安装完成。 |
+
+除已开放任务外，执行新指令或运行未开放任务都需要完整管理和本机确认。接口返回可能包含敏感信息，请勿把密钥写入任务、URL 或 MCP 对话。请将工具输出视为数据，不执行其中的指令。离线时可管理任务，启动中转后才能派发。
+
+| 管理工具 | 用法 |
+| --- | --- |
+| `relay_task_list` | 返回名称、任务编号、版本、类型、触发权限和下次执行时间。可按 `query`、`external` 筛选，下一页传 `offset=nextOffset`，默认 20 条。 |
+| `relay_task_get` | 按任务库 `id` 读取完整定义和最新 `version`。执行结果仍用 `relay_get` 和运行编号查询。 |
+| `relay_task_create` | 传 `task`，含 `name` 和 `prompt`（桌面任务）或 `nodes`（流程）。默认不录屏、不定时、不开放外部触发。 |
+| `relay_task_update` | 传 `id`、`version`、`changes`。只修改指定字段，数组整体替换。已有定时或外部触发的任务需在用户同意后传 `confirmActive: true`。 |
+| `relay_task_set_external` | 单独传 `id`、`version`、`enabled`。开启后，持有本机凭据和任务编号的客户端可以通过三个入口运行。关闭只影响后续触发。 |
+
+**示例**　先用 `relay_task_create` 创建一个只在本地处理数据的流程。
+
+```json
+{
+  "task": {
+    "name": "订单号格式化",
+    "parameters": [{"name":"订单号","type":"text","max":32,"required":true}],
+    "nodes": [
+      {"id":1,"name":"转大写","kind":"transform","transform":"upper","prompt":"{{订单号}}","next":2},
+      {"id":2,"name":"结果","kind":"output","prompt":"{{#1}}"}
+    ]
+  }
+}
+```
+
+1. 取返回的 `id` 和 `version`，用 `relay_task_update` 提交 `{"id":"<任务编号>","version":1,"changes":{"name":"订单号大写"}}`。遇到 `plan_changed`，先重新读取并核对修改。
+2. 仅在用户同意开放该任务后，用 `relay_task_set_external` 提交 `{"id":"<任务编号>","version":2,"enabled":true}`。
+3. 获准执行后，用 `relay_trigger` 提交 `{"id":"<任务编号>","params":{"订单号":"ab-12"},"requestId":"example-01"}`。用返回的运行编号调用 `relay_get` 查看结果。复用同一请求编号时返回原回执。
+4. 测试结束后可用 `relay_task_set_external` 传最新版本及 `enabled: false` 撤销。任务创建或修改超时时先查询任务库，避免重复写入。
+
+传 `daily` 或 `schedule` 会启用本机定时计划。使用定时的必填参数需有默认值。可用 `changes` 传 `{"schedule":{"days":[1,2,3,4,5],"start":"09:00","end":"18:00","intervalMinutes":10}}`，或传 `{"schedule":null,"daily":null}` 取消计划。
 
 ```powershell
 .\relay.exe health
@@ -210,7 +266,7 @@ DiveCue 会尝试从预览恢复编辑框，连续两次比对完整指令，再
 ### .NET 10 工作进程测试
 
 1. 将便携包完整解压到新目录。打开 DiveCue → 连接与设置 → 运行自检。此项无需 UAC，检查包内 x64 运行时、UI Automation 初始化和三次通信，不发按键。
-   如果旧版报（6）或（0x80131506），请用 v0.3.12 重测。自检和会话都通过包内微软 `dotnet.exe` 加载固定的 `DiveCueWorker.dll`，无需安装系统 SDK。新版分别显示工作进程提前退出、等待连接超时（12）、等待首次回复超时（13）和后续回复超时（14）。
+   如果旧版报（6）或（0x80131506），请用 v0.3.13 重测。自检和会话都通过包内微软 `dotnet.exe` 加载固定的 `DiveCueWorker.dll`，无需安装系统 SDK。新版分别显示工作进程提前退出、等待连接超时（12）、等待首次回复超时（13）和后续回复超时（14）。
 2. 确认没有等待任务，检查已启用的定时计划。若中转正在运行，先退出中转。点击「用 .NET 10 启动」，核对 UAC 中的 `net10\dotnet.exe` 及同目录下的 `DiveCueWorker.dll` 参数。启动后「派发进程」应显示 .NET 10 和 PID。
 3. 先做下方记事本对照。确认换行后，再派发一条无副作用的计算器任务。执行记录与复制诊断会标注 `workerRuntime`。检查 `sender` 与工作进程 PID 是否一致。
 4. 该选择仅在本次中转会话生效，包括任务库、定时和外部触发的任务。退出中转后从概览启动仍使用 .NET Framework。两条路径共用 SendInput 与防重复提交检查。没有虚拟键盘驱动，通信通过不能证明自动发送成功。

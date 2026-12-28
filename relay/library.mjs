@@ -128,19 +128,36 @@ export const verification=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('file'),path:text(500).refine(s=>/^[a-z]:[\\/]/i.test(s)&&!s.slice(2).includes(':'))}),
   z.strictObject({type:z.literal('api'),tool,value:argument,equals:text(240)})
 ]);
-const definition=z.strictObject({
+const fields=z.strictObject({
   parameters:z.array(parameter).max(12).optional(),policy:policy.optional(),verify:verification.optional(),
   name:text(60),record:z.boolean(),recordMode:z.literal("task").optional(),external:z.boolean(),daily:clock.optional(),schedule:schedule.optional(),
   prompt:text(700).optional(),app:z.enum(['auto','msedge']).optional(),expected:text(160).optional(),nodes:graph.optional()
-}).refine(d=>!d.recordMode || d.record)
+});
+const definition=fields.refine(d=>!d.recordMode || d.record)
   .refine(validParams)
   .refine(d=>!d.daily||!d.schedule)
   .refine(d=>d.nodes?!d.prompt&&!d.app&&!d.expected:!!d.prompt&&!!d.app&&(!d.expected||d.app==='msedge'));
+// The same strict input contracts are used by MCP and the control-only library.
+// A task permission is deliberately not part of create or patch.
+const author=fields.omit({external:true});
+const optionalFields=['parameters','policy','verify','recordMode','daily','schedule','expected'];
+const changes=author.partial().extend(Object.fromEntries(
+  optionalFields.map(k=>[k,author.shape[k].nullable()])
+)).refine(p=>Object.keys(p).length>0);
+export const management={
+  task_list:z.strictObject({query:text(60).optional(),external:z.boolean().optional(),
+    limit:z.number().int().min(1).max(50).optional(),offset:z.number().int().min(0).max(1000000).optional()}),
+  task_get:z.strictObject({id}),
+  task_create:z.strictObject({task:author.extend({record:z.boolean().optional()})}),
+  task_update:z.strictObject({id,version:key,changes,confirmActive:z.boolean().optional()}),
+  task_set_external:z.strictObject({id,version:key,enabled:z.boolean()})
+};
 const command=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('save'),id:id.optional(),version:key.optional(),task:definition}),
   z.strictObject({op:z.literal('delete'),id,version:key}),
   z.strictObject({op:z.literal('run'),id,version:key,debug:z.literal(true).optional(),params:argumentsSchema.optional(),manualEnter:z.literal(true).optional()}),
   z.strictObject({op:z.literal('list')}),
+  ...Object.entries(management).map(([op,schema])=>schema.extend({op:z.literal(op)})),
 ]);
 export const requestKey=z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/);
 export const trigger=z.strictObject({id,params:argumentsSchema.optional(),requestId:requestKey.optional()});
@@ -200,7 +217,7 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
     }
     if(n.kind==='wait'){
       report('waiting');
-      const end=Date.now()+Number(n.prompt)*1000;
+      const end=Date.now()+(context.preview?0:Number(n.prompt)*1000);
       while(Date.now()<end){
         if(!allowed())return {error:'cancelled'};
         await new Promise(r=>setTimeout(r,Math.min(200,end-Date.now())));
@@ -256,7 +273,7 @@ export async function resolveGraph(nodes,versions,query,progress,allowed,context
     if(n.tool){
       const param=n.input?values.get(n.input):value;
       let result;
-      try{if(argument.safeParse(param).success)result=await query({tool:n.tool,value:param,revision:versions[n.tool]})}catch{}
+      try{if(argument.safeParse(param).success)result=context.preview?{value:context.samples[n.id]}:await query({tool:n.tool,value:param,revision:versions[n.tool]})}catch{}
       if(!allowed())return {error:'cancelled'};
       if(result?.error==='tool_changed')return {error:'tool_changed'};
       if(!text(240).safeParse(result?.value).success){
@@ -342,10 +359,27 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
     }
     return result;
   }
-  function edit({id:k,version,task,op}){
+  function catalog({query='',external,offset=0,limit=20}){
+    const filter="WHERE instr(lower(json_extract(body,'$.name')),lower(?))>0 AND (? IS NULL OR json_extract(body,'$.external')=?)";
+    const enabled=external==null?null:Number(external);
+    const args=[query,enabled,enabled];
+    const {total}=one('SELECT count(*) AS total FROM plans '+filter,...args);
+    const items=db.prepare('SELECT id,version,body,due,lastState,lastAt FROM plans '+filter+
+      ' ORDER BY updated DESC,rowid DESC LIMIT ? OFFSET ?').all(...args,limit,offset).map(({body,...row})=>{
+        const task=JSON.parse(body);
+        return {...row,name:task.name,external:task.external,kind:task.nodes?'flow':'desktop',
+          nodeCount:task.nodes?.length??0,scheduled:!!(task.schedule||task.daily)};
+      });
+    return {code:200,data:{items,total,nextOffset:offset+items.length<total?offset+items.length:null}};
+  }
+  function edit(data){
+    const {id:k,version,op}=data;
+    let {task}=data;
+    if(op==='task_list')return catalog(data);
     if(op==='list')return {code:200,data:{items:db.prepare('SELECT * FROM plans ORDER BY updated DESC,rowid DESC').all().map(summary)}};
     const row=k&&get(k);
     if(k&&!row)return bad(404,'not_found');
+    if(op==='task_get')return {code:200,data:summary(row)};
     if(k&&row.version!==version)return bad(409,'plan_changed');
     if(row&&['queued','running'].includes(row.lastState))return bad(409,'desktop_busy');
     if(op==='delete'){
@@ -353,9 +387,42 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
       sql('DELETE FROM slots WHERE plan=?',k);
       return {code:200,data:{deleted:true}};
     }
+    if(op==='task_set_external'){
+      // Revocation works even if a referenced local query has disappeared.
+      // Never rebind query revisions or shift the next scheduled time here.
+      const current=JSON.parse(row.body);
+      if(current.external!==data.enabled){
+        current.external=data.enabled;
+        sql('UPDATE plans SET body=?,version=version+1,updated=? WHERE id=?',JSON.stringify(current),now(),k);
+      }
+      return {code:200,data:summary(get(k))};
+    }
+    if(op==='task_create'||op==='task_update'){
+      if(op==='task_create'){
+        task={record:false,...task,external:false};
+        if(!task.nodes)task.app??='auto';
+      }else{
+        const old=JSON.parse(row.body),patch=data.changes;
+        if((old.external||old.schedule||old.daily)&&!data.confirmActive)return bad(409,'active_confirmation_required');
+        if(old.nodes?(patch.prompt!=null||patch.app!=null||patch.expected!=null):patch.nodes!=null)return bad(400,'invalid_task');
+        task={...old,...patch};
+        if(patch.daily!=null&&patch.schedule==null)delete task.schedule;
+        if(patch.schedule!=null&&patch.daily==null)delete task.daily;
+        if(patch.record===false&&patch.recordMode==null)delete task.recordMode;
+        for(const field of optionalFields)if(task[field]===null)delete task[field];
+      }
+      const checked=definition.safeParse(task);
+      if(!checked.success)return bad(400,'invalid_task');
+      task=checked.data;
+      if(Buffer.byteLength(JSON.stringify({op:'save',id:k??'0'.repeat(24),version:(version??0)+1,task}))>131072)return bad(413,'task_too_large');
+    }
     const versions=Object.create(null);
     for(const n of [...(task.nodes??[]),task.verify??{}]){
       if(n.tool&&!(versions[n.tool]=revision(n.tool)))return bad(422,'tool_unavailable');
+    }
+    if(op==='task_update'){
+      const oldVersions=JSON.parse(row.versions);
+      if(Object.keys(versions).some(name=>Object.hasOwn(oldVersions,name)&&oldVersions[name]!==versions[name]))return bad(409,'tool_changed');
     }
     const planId=k??randomBytes(12).toString('hex');
     sql('INSERT INTO plans(id,version,body,versions,due,updated) VALUES(?,1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET version=version+1,body=excluded.body,versions=excluded.versions,due=excluded.due,updated=excluded.updated',
@@ -407,4 +474,32 @@ export function openLibrary(file,{revision,launch,now=Date.now,offline=false}={}
     timer=setInterval(()=>{try{tick()}catch{console.error('Task schedule unavailable')}},5000).unref();
   }
   return {handle,tick,complete,lookup,close(){clearInterval(timer);db.close()}};
+}
+
+// A preview never dispatches, opens a connection or sleeps. The interpreter
+// still performs the production reference, branch and transform checks.
+export async function previewFlow(task,inputs={},samples={},nodeId){
+  const parsed=definition.safeParse({external:false,record:false,...(!task.nodes?{app:'auto'}:{}),...task});
+  if(!parsed.success)throw Error('invalid_graph');
+  const params=valuesFor(task.parameters,inputs);
+  if(!params)throw Error('invalid_params');
+  const trace=[],desktop=[],values=new Map();
+  let nodes=task.nodes??[{id:1,kind:'desktop',name:task.name,prompt:task.prompt,expected:task.expected}];
+  if(nodeId){
+    const n=nodes.find(n=>n.id===nodeId);
+    if(!n)throw Error('invalid_graph');
+    nodes=[{...n,next:undefined,otherwise:undefined}];
+    for(const [k,v] of Object.entries(samples))if(+k!==nodeId)values.set(+k,v);
+    if(n.rules?.some(r=>!values.has(r.source)))throw Error('missing_sample');
+  }
+  const context={params,values,preview:true,samples};
+  let result;
+  do{
+    try{
+      result=await resolveGraph(nodes,{},null,event=>trace.push(event),()=>true,context);
+    }catch{throw Error('missing_sample')}
+    if(result.prompt)desktop.push({id:context.current,...result});
+  }while(result.prompt&&context.next);
+  return {preview:true,trace,desktop,values:Object.fromEntries(values),output:result.output,
+    error:result.error,failed:!!(context.failed||result.error)};
 }

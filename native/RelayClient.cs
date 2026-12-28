@@ -36,6 +36,28 @@ internal static class Net10Worker {
 }
 
 internal static class RelayClient {
+    static bool ConfirmMcp(string message){
+        if(!Environment.UserInteractive)return false;
+        using(var dialog=new Form()){
+            dialog.Text="DiveCue · 允许本次 MCP 操作？";
+            dialog.Width=620;dialog.Height=460;dialog.MinimumSize=dialog.Size;
+            dialog.StartPosition=FormStartPosition.CenterScreen;
+            dialog.MinimizeBox=false;dialog.MaximizeBox=false;
+            var info=new Label{Dock=DockStyle.Top,Height=48,Padding=new Padding(12),
+                Text="仅允许你刚刚请求且核对过的操作。下方内容来自 MCP 客户端。"};
+            var detail=new TextBox{Dock=DockStyle.Fill,Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,
+                TabStop=false,Text=message.Replace("\r","").Replace("\n","\r\n")};
+            var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=56,Padding=new Padding(8),
+                FlowDirection=FlowDirection.RightToLeft};
+            var deny=new Button{Text="拒绝",DialogResult=DialogResult.Cancel,Width=110,Height=32};
+            var allow=new Button{Text="仅允许本次",DialogResult=DialogResult.OK,Width=120,Height=32};
+            buttons.Controls.Add(deny);buttons.Controls.Add(allow);
+            dialog.Controls.Add(detail);dialog.Controls.Add(info);dialog.Controls.Add(buttons);
+            dialog.CancelButton=deny;
+            dialog.Shown+=delegate{deny.Focus();dialog.Activate();};
+            return dialog.ShowDialog()==DialogResult.OK;
+        }
+    }
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     static string url,key,control;
     // Read-only and scoped to this interactive session. No UI automation or elevation.
@@ -78,7 +100,7 @@ internal static class RelayClient {
     // CLI callers that pipe plain JSON still use the bounded EOF protocol.
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     static extern IntPtr GetStdHandle(int handle);
-    static string ReadPayload(string[] args,int limit){
+    internal static string ReadPayload(string[] args,int limit){
         int size=limit+1;
         bool framed=args.Length==2;
         if(framed){
@@ -232,9 +254,15 @@ internal static class RelayClient {
             }
         }
     }
+    [STAThread]
     static int Main(string[] args){
         Console.OutputEncoding=new UTF8Encoding(false);
         try{
+            if(args.Length==2 && args[0]=="mcp-confirm"){
+                var message=ReadPayload(args,262144);
+                var approved=!SessionDisconnected()&&ConfirmMcp(message);
+                Console.WriteLine(Json.Serialize(new{approved}));return 0;
+            }
             if(args.Length==1 && (args[0]=="autostart-on"||args[0]=="autostart-off")){
                 using(var run=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey)){
                     if(args[0]=="autostart-on")run.SetValue("SkydiveRelay",StartupCommand());

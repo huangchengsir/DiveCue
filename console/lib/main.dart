@@ -281,6 +281,7 @@ void main(List<String> args) {
     ConsoleApp(
       client: RelayClient(),
       studio: args.contains('--studio'),
+      initialUpdate: args.length == 1 && args.first == '--check-update',
       replay:
           args.length == 2 && args.first == '--replay' && validClip(args.last)
           ? args.last
@@ -294,10 +295,11 @@ class ConsoleApp extends StatelessWidget {
     super.key,
     required this.client,
     this.studio = false,
+    this.initialUpdate = false,
     this.replay,
   });
   final String? replay;
-  final bool studio;
+  final bool studio, initialUpdate;
   final RelayClient client;
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -376,12 +378,13 @@ class ConsoleApp extends StatelessWidget {
         ? ReplayView(file: replay!, title: '本地录像', standalone: true)
         : studio
         ? Studio(client: client)
-        : Home(client: client),
+        : Home(client: client, initialUpdate: initialUpdate),
   );
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key, required this.client});
+  const Home({super.key, required this.client, this.initialUpdate = false});
+  final bool initialUpdate;
   final RelayClient client;
   @override
   State<Home> createState() => _HomeState();
@@ -487,6 +490,12 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialUpdate) {
+      page = 3;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) checkUpdate();
+      });
+    }
     refresh();
     timer = Timer.periodic(const Duration(seconds: 2), (_) => refresh());
   }
@@ -2432,7 +2441,7 @@ class _HomeState extends State<Home> {
           item(
             Icons.hub_outlined,
             'MCP · stdio',
-            '访问密钥可从托盘复制，MCP 使用本机用户会话。',
+            '基础配置 · 查询执行状态，运行已开放外部触发的任务。',
             TextButton(
               onPressed: () async {
                 await Clipboard.setData(
@@ -2441,6 +2450,50 @@ class _HomeState extends State<Home> {
                 toast('MCP 配置已复制');
               },
               child: const Text('复制配置'),
+            ),
+          ),
+          for (final readOnly in [true, false])
+            item(
+              readOnly ? Icons.visibility_outlined : Icons.play_circle_outline,
+              readOnly ? 'MCP · 只读' : 'MCP · 执行',
+              readOnly
+                  ? '可读取任务正文、执行记录和接口配置摘要，可本地预演。'
+                  : '包含只读权限，可触发已授权任务、管理队列和断点。',
+              TextButton(
+                onPressed: () async {
+                  await Clipboard.setData(
+                    ClipboardData(
+                      text: widget.client.mcpConfiguration(
+                        role: readOnly ? 'read' : 'execute',
+                      ),
+                    ),
+                  );
+                  toast('已复制配置，请替换原配置并重启 MCP 客户端');
+                },
+                child: Text(readOnly ? '复制只读配置' : '复制执行配置'),
+              ),
+            ),
+          item(
+            Icons.playlist_add_check_rounded,
+            'MCP · 完整管理',
+            '包含执行权限，可管理任务、调试接口、控制服务和设置。敏感操作需本机确认。',
+            OutlinedButton(
+              onPressed: () async {
+                if (!await confirm(
+                  '复制完整管理配置？',
+                  '替换原 MCP 配置并重启客户端后，客户端可查看任务正文和参数、创建或修改流程，设置自动运行、开放外部触发、调试接口、派发桌面任务、管理录像和系统偏好。请仅交给可信客户端，并为写入和运行工具开启逐次确认。复制本身不会修改任务。',
+                  '确认复制',
+                )) {
+                  return;
+                }
+                await Clipboard.setData(
+                  ClipboardData(
+                    text: widget.client.mcpConfiguration(role: 'full'),
+                  ),
+                );
+                toast('已复制管理配置，请替换原配置并重启 MCP 客户端');
+              },
+              child: const Text('复制管理配置'),
             ),
           ),
         ],
